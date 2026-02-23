@@ -59,7 +59,7 @@
 
 		clk_pll: clk-pll {
 			#clock-cells = <1>;
-			compatible = "bflb,bl70x-dll";
+			compatible = "bflb,bl70x_l-dll";
 			clocks = <&clk_crystal>;
 			status = "okay";
 		};
