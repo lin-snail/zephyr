@@ -1,17 +1,18 @@
 /*
  * SPDX-License-Identifier: Apache-2.0
  *
- * UART poll + I3C temperature read sample for FRDM-MCXA156
+ * UART poll + I3C temperature read + SPI loopback sample for FRDM-MCXA156
  *
  * - UART:  uart_poll_in() 等待字符；uart_poll_out() 回显
- * - I3C:   通过 i3c_device_find() 取得 P3T1755 desc，
- *          收到非 '0' 字符时读一次温度并通过 LOG 输出
+ * - I3C:   收到非 '0'/'a' 字符时读一次 P3T1755 温度并通过 LOG 输出
+ * - SPI:   收到 'a' 时通过 lpspi0 发送字节 0x61 ('a') 并打印收到的字节
  */
 
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/drivers/i3c.h>
+#include <zephyr/drivers/spi.h>
 #include <zephyr/logging/log.h>
 
 LOG_MODULE_REGISTER(i3c_uart_sample, LOG_LEVEL_INF);
@@ -21,6 +22,15 @@ LOG_MODULE_REGISTER(i3c_uart_sample, LOG_LEVEL_INF);
 #define UART_DEV   DEVICE_DT_GET(UART_NODE)
 
 #define I3C_DEV    DEVICE_DT_GET(DT_NODELABEL(i3c0))
+
+/* SPI: lpspi0, 硬件 PCS0, mode 0, 1 MHz */
+#define SPI_DEV    DEVICE_DT_GET(DT_NODELABEL(lpspi0))
+static const struct spi_config spi_cfg = {
+	.frequency = 1000000U,
+	.operation = SPI_WORD_SET(8) | SPI_TRANSFER_MSB | SPI_OP_MODE_MASTER,
+	.slave     = 0,
+	.cs        = { .gpio = { .port = NULL }, .delay = 0 },
+};
 
 /* P3T1755 板载传感器 PID = 0x0236152a0090 */
 #define P3T1755_PID      0x0236152a0090ULL
@@ -41,6 +51,7 @@ int main(void)
 {
 	const struct device *uart = UART_DEV;
 	const struct device *i3c  = I3C_DEV;
+	const struct device *spi  = SPI_DEV;
 
 	if (!device_is_ready(uart)) {
 		LOG_ERR("UART not ready");
@@ -48,6 +59,10 @@ int main(void)
 	}
 	if (!device_is_ready(i3c)) {
 		LOG_ERR("I3C not ready");
+		return -ENODEV;
+	}
+	if (!device_is_ready(spi)) {
+		LOG_ERR("SPI not ready");
 		return -ENODEV;
 	}
 
@@ -59,7 +74,7 @@ int main(void)
 	}
 
 	LOG_INF("P3T1755 ready: dyn_addr=0x%02x", target->dynamic_addr);
-	LOG_INF("Send any key (not '0') to read temperature. '0' to skip.");
+	LOG_INF("Keys: any=read temp | 'a'=SPI send | '0'=skip");
 
 	while (1) {
 		/* 阻塞等待 UART 字符 */
@@ -72,9 +87,28 @@ int main(void)
 		/* echo 回显 */
 		uart_poll_out(uart, ch);
 
-		/* '0' 跳过测温 */
+		/* '0' 跳过 */
 		if (ch == '0') {
 			LOG_INF("rx='0', skip");
+			continue;
+		}
+
+		/* 'a' → SPI 发送 */
+		if (ch == 'a') {
+			uint8_t tx_buf[1] = { 'a' };
+			uint8_t rx_buf[1] = { 0 };
+			struct spi_buf tx_spi = { .buf = tx_buf, .len = 1 };
+			struct spi_buf rx_spi = { .buf = rx_buf, .len = 1 };
+			struct spi_buf_set tx_set = { .buffers = &tx_spi, .count = 1 };
+			struct spi_buf_set rx_set = { .buffers = &rx_spi, .count = 1 };
+
+			int ret = spi_transceive(spi, &spi_cfg, &tx_set, &rx_set);
+
+			if (ret == 0) {
+				LOG_INF("SPI tx=0x%02x rx=0x%02x", tx_buf[0], rx_buf[0]);
+			} else {
+				LOG_ERR("SPI transceive failed: %d", ret);
+			}
 			continue;
 		}
 
