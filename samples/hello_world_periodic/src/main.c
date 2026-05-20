@@ -7,10 +7,10 @@
 
 int main(void)
 {
-while (1) {
-printf("Hello World! %s\n", CONFIG_BOARD_TARGET);
-k_sleep(K_SECONDS(2));
-}
+	while (1) {
+		printf("Hello World! %s\n", CONFIG_BOARD_TARGET);
+		k_sleep(K_SECONDS(2));
+	}
 
-return 0;
+	return 0;
 }
