@@ -7,7 +7,7 @@
 // Build:  west build -b opentitan_earlgrey samples/add_highmem/ --pristine
 //
 // Address scheme:
-//   CORALNPU_BASE_ADDR = 0x40800000  (TOP_EARLGREY_CORALNPU_BASE_ADDR, FPGA)
+//   CORALNPU_BASE_ADDR = 0x40800000  (TOP_EARLGREY_CORALNPU_BASE_ADDR)
 //   0x000000 - 0x0FFFFF : port0 / ITCM-like memory
 //   0x100000 - 0x1FFFFF : port1 / DTCM-like memory
 //   0x200000 - 0x200FFF : CoreCSR
@@ -48,16 +48,16 @@
 #define CORALNPU_POLL_TIMEOUT_US 2000u
 
 // ---------------------------------------------------------------------------
-// Zephyr MMIO helpers (replaces OpenTitan mmio_region_* APIs).
+// Zephyr MMIO helpers
 // ---------------------------------------------------------------------------
 static inline void npu_write32(uint32_t offset, uint32_t val)
 {
-sys_write32(val, (mem_addr_t)(CORALNPU_BASE_ADDR + offset));
+    sys_write32(val, (mem_addr_t)(CORALNPU_BASE_ADDR + offset));
 }
 
 static inline uint32_t npu_read32(uint32_t offset)
 {
-return sys_read32((mem_addr_t)(CORALNPU_BASE_ADDR + offset));
+    return sys_read32((mem_addr_t)(CORALNPU_BASE_ADDR + offset));
 }
 
 // ---------------------------------------------------------------------------
@@ -78,173 +78,181 @@ return sys_read32((mem_addr_t)(CORALNPU_BASE_ADDR + offset));
 // Entry 3 is pmpcfg0 bits 31-24 (byte 3, RV32).
 // ---------------------------------------------------------------------------
 
-
+// ---------------------------------------------------------------------------
+// Load CoralNPU firmware into ITCM while the core is held in reset.
+// ---------------------------------------------------------------------------
 static void coralnpu_load_firmware(void)
 {
-// io_cg (bit[1]) is 1 at power-on: NPU clock is gated.
-// ITCM/DTCM AXI slaves require the NPU clock to be running.
-// Assert reset (bit[0]=1) and deassert clock gate (bit[1]=0) so the
-// internal SRAM is accessible before the core starts executing.
-npu_write32(CORALNPU_RESET_CTRL, 0x1u);  // reset=1, cg=0: clock on, core halted
-k_busy_wait(10u);
+    npu_write32(CORALNPU_RESET_CTRL, 0x1u);  // reset=1, cg=0: clock on
+    k_busy_wait(10u);
 
-printk("coralnpu fw-load: writing %u words to ITCM\n",
-       (unsigned)CORALNPU_FW_WORDS);
+    printk("coralnpu fw-load: writing %u words to ITCM\n",
+           (unsigned)CORALNPU_FW_WORDS);
 
-for (size_t i = 0; i < CORALNPU_FW_WORDS; ++i) {
-npu_write32((uint32_t)(i * sizeof(uint32_t)), coralnpu_fw[i]);
+    for (size_t i = 0; i < CORALNPU_FW_WORDS; ++i) {
+        npu_write32((uint32_t)(i * sizeof(uint32_t)), coralnpu_fw[i]);
+    }
+
+    printk("coralnpu fw-load: all %u words written OK\n",
+           (unsigned)CORALNPU_FW_WORDS);
+    // Note: do NOT pre-write to DTCM here. Ibex DTCM writes hang while
+    // the NPU is held in reset.
 }
 
-printk("coralnpu fw-load: all %u words written OK\n",
-       (unsigned)CORALNPU_FW_WORDS);
-// Note: do NOT pre-write to DTCM here. Ibex DTCM writes hang while the
-// NPU is held in reset (port_1 axiSlave needs the core to be ticking).
-}
-
+// ---------------------------------------------------------------------------
+// Start NPU through highmem CoreCSR at offset 0x200000.
+// ---------------------------------------------------------------------------
 static void coralnpu_start(void)
 {
-// CoreCSR resetReg: resetReg[0] -> io_reset (active high)
-//                   resetReg[1] -> io_cg (clock gate)
-// Hold core in reset, set boot PC to 0, then release.
-npu_write32(CORALNPU_RESET_CTRL, 0x1u);   // reset asserted, cg deasserted
-npu_write32(CORALNPU_PC_START,   0x00000000u);
-k_busy_wait(10u);
-npu_write32(CORALNPU_RESET_CTRL, 0x0u);   // release reset
-// Do NOT read CORE_STATUS here: triggers X-on-d_data until
-// io_halted/io_fault have propagated.
-printk("coralnpu: core released (reset deasserted)\n");
+    npu_write32(CORALNPU_RESET_CTRL, 0x1u);   // reset asserted
+    npu_write32(CORALNPU_PC_START,   0x00000000u);
+    k_busy_wait(10u);
+    npu_write32(CORALNPU_RESET_CTRL, 0x0u);   // release reset
+    printk("coralnpu: core released (reset deasserted)\n");
 }
 
+// ---------------------------------------------------------------------------
+// Wait for NPU Phase-1 completion.  Halt NPU before polling because
+// FabricArbiter gives NPU DBUS strict priority.
+// ---------------------------------------------------------------------------
 //static uint32_t coralnpu_wait_done(void)
 //{
-//// Poll DTCM STATUS for DONE_MAGIC.
-//// IMPORTANT: FabricArbiter gives NPU DBUS strict priority.
-//// Halt NPU FIRST (after boot delay >> phase-1 runtime),
-//// then poll without contention.
-//k_busy_wait(CORALNPU_BOOT_DELAY_US);
+//    k_busy_wait(CORALNPU_BOOT_DELAY_US);
 //
-//// RESET_CTRL=0x1: io_reset=1 (core halted), io_cg=0 (clock still running).
-//// Clock must remain active so the AXI slave can complete TL-UL handshakes.
-//npu_write32(CORALNPU_RESET_CTRL, 0x1u);
-//k_busy_wait(10u);  // let NPU DBUS go idle
+//    // Halt NPU: reset=1, clock still running.
+//    //npu_write32(CORALNPU_RESET_CTRL, 0x1u);
+//    k_busy_wait(10u);
 //
-//printk("coralnpu: starting DTCM poll after %u us boot delay + halt\n",
-//       CORALNPU_BOOT_DELAY_US);
-//uint32_t elapsed_us = 0u;
-//uint32_t status = 0u;
+//    printk("coralnpu: NPU halted, polling DONE_MAGIC at 0x%08x...\n",
+//           CORALNPU_STATUS_OFFSET);
+//    uint32_t elapsed_us = 0u;
+//    uint32_t status = 0u;
 //
-//while (elapsed_us < CORALNPU_POLL_TIMEOUT_US) {
-//status = npu_read32(CORALNPU_STATUS_OFFSET);
-//if (status == CORALNPU_DONE_MAGIC) break;
-//k_busy_wait(CORALNPU_POLL_STEP_US);
-//elapsed_us += CORALNPU_POLL_STEP_US;
+//    while (elapsed_us < CORALNPU_POLL_TIMEOUT_US) {
+//        status = npu_read32(CORALNPU_STATUS_OFFSET);
+//        if (status == CORALNPU_DONE_MAGIC) break;
+//        k_busy_wait(CORALNPU_POLL_STEP_US);
+//        elapsed_us += CORALNPU_POLL_STEP_US;
+//    }
+//
+//    printk("coralnpu: poll done after ~%u us, status=0x%08x\n",
+//           elapsed_us, status);
+//
+//    for (uint32_t i = 0u; i < CORALNPU_NUM_OUTPUTS; ++i) {
+//        uint32_t v = npu_read32(
+//            CORALNPU_OUTPUT_OFFSET + i * sizeof(uint32_t));
+//        printk("coralnpu (early-peek) output[%u] = 0x%08x\n", i, v);
+//    }
+//
+//    return status;
 //}
 //
-//printk("coralnpu: poll exit after ~%u us, status=0x%08x\n",
-//       elapsed_us, status);
-//
-//for (uint32_t i = 0u; i < CORALNPU_NUM_OUTPUTS; ++i) {
-//uint32_t v = npu_read32(
-//CORALNPU_OUTPUT_OFFSET + i * sizeof(uint32_t));
-//printk("coralnpu (early-peek) output[%u] = 0x%08x\n", i, v);
-//}
-//
-//if (status != CORALNPU_DONE_MAGIC) {
-//printk("coralnpu Phase-1 FAIL: status=0x%08x (expected 0x%08x)\n",
-//       status, CORALNPU_DONE_MAGIC);
-//} else {
-//printk("coralnpu: Phase-1 DONE_MAGIC observed\n");
-//}
-//
-//return status;
-//}
-
+//// ---------------------------------------------------------------------------
+//// Verify Phase-1 output values.
+//// ---------------------------------------------------------------------------
 //static void coralnpu_check_outputs(void)
 //{
-//printk("=== CoralNPU output verification: expect non-zero cycling counter ===\n");
+//    printk("=== CoralNPU output verification ===\n");
 //
-//for (uint32_t i = 0u; i < CORALNPU_NUM_OUTPUTS; ++i) {
-//uint32_t val = npu_read32(
-//CORALNPU_OUTPUT_OFFSET + i * sizeof(uint32_t));
-//printk("coralnpu output[%u] = 0x%08x (%u)\n", i, val, val);
-//if (val == 0u) {
-//printk("coralnpu output[%u]: NPU has not written anything (val=0)\n", i);
+//    for (uint32_t i = 0u; i < CORALNPU_NUM_OUTPUTS; ++i) {
+//        uint32_t val = npu_read32(
+//            CORALNPU_OUTPUT_OFFSET + i * sizeof(uint32_t));
+//        printk("coralnpu output[%u] = 0x%08x (%u)\n", i, val, val);
+//    }
 //}
-//}
-//printk("coralnpu: NPU counter values verified non-zero\n");
-//}
-//
-// Infinite DTCM write+read loop for waveform.
-// NPU is halted (RESET_CTRL=0x1, clock still running) before entry so the
-// FabricArbiter no longer blocks port_1.
-static void coralnpu_waveform_read_loop(void)
+
+// ---------------------------------------------------------------------------
+// Interleaved DTCM write+read loop for waveform.
+// ---------------------------------------------------------------------------
+#define CORALNPU_WRITE_BASE  0x00100120u
+#define CORALNPU_WRITE_END   0x00100200u
+#define CORALNPU_WRITE_STEP  4u
+#define CORALNPU_WRITE_WORDS \
+    ((CORALNPU_WRITE_END - CORALNPU_WRITE_BASE) / CORALNPU_WRITE_STEP + 1u)
+
+static void coralnpu_waveform_loop(void)
 {
-printk("=== CoralNPU DTCM write+read: 0x%08x, values 0,1,2,3,... ===\n",
-       CORALNPU_SHARED_OFFSET);
+    printk("=== CoralNPU interleaved write[0x%08x~0x%08x] / read[0x%08x] ===\n",
+           CORALNPU_WRITE_BASE, CORALNPU_WRITE_END, CORALNPU_SHARED_OFFSET);
 
-volatile uint32_t sink = 0u;
+    volatile uint32_t sink = 0u;
+    uint32_t counter   = 0u;
+    uint32_t write_idx = 0u;
 
-while (1u) {
-k_busy_wait(CORALNPU_BOOT_DELAY_US);
-k_busy_wait(10u);
-uint32_t val = npu_read32(CORALNPU_SHARED_OFFSET);
-sink ^= val;
-printk("npu loop: rd 0x%08x from 0x%08x\n",
-       val, CORALNPU_SHARED_OFFSET);
-k_busy_wait(10u);
+    while (1u) {
+        // Write one incrementing value to the next address.
+        uint32_t off = CORALNPU_WRITE_BASE
+            + write_idx * CORALNPU_WRITE_STEP;
+        npu_write32(off, counter);
+        counter++;
+        write_idx++;
+        if (write_idx >= CORALNPU_WRITE_WORDS) {
+            write_idx = 0u;
+        }
+
+        // Read NPU live counter.
+        uint32_t val = npu_read32(CORALNPU_SHARED_OFFSET);
+        sink ^= val;
+    }
 }
+
+// ---------------------------------------------------------------------------
+// Halt-and-read DTCM loop.
+// ---------------------------------------------------------------------------
+static void coralnpu_halt_and_read_loop(void)
+{
+    printk("=== CoralNPU DTCM read: 0x%08x ===\n",
+           CORALNPU_SHARED_OFFSET);
+
+    volatile uint32_t val = 0u;
+    volatile uint32_t counter = 0u;
+
+    while (1u) {
+        k_busy_wait(CORALNPU_BOOT_DELAY_US);
+        k_busy_wait(10u);
+        counter++;
+        k_busy_wait(1000u);
+        val = npu_read32(CORALNPU_SHARED_OFFSET);
+        printk("npu loop: rd 0x%08x from 0x%08x (counter=%u)\n",
+               val, CORALNPU_SHARED_OFFSET, counter);
+        k_busy_wait(10u);
+    }
 }
 
+// ---------------------------------------------------------------------------
+// Main
+// ---------------------------------------------------------------------------
 int main(void)
 {
+    printk("coralnpu: highmem scheme-6 smoke test\n");
+    printk("coralnpu: base = 0x%08x\n", CORALNPU_BASE_ADDR);
+    printk("coralnpu: reset ctrl offset = 0x%08x\n", CORALNPU_RESET_CTRL);
+    printk("coralnpu: pc_start offset   = 0x%08x\n", CORALNPU_PC_START);
+    printk("coralnpu: status offset     = 0x%08x\n", CORALNPU_STATUS_OFFSET);
+    printk("coralnpu: output offset     = 0x%08x\n", CORALNPU_OUTPUT_OFFSET);
 
-printk("coralnpu: highmem scheme-6 smoke test\n");
-printk("coralnpu: base = 0x%08x\n", CORALNPU_BASE_ADDR);
-printk("coralnpu: reset ctrl offset = 0x%08x\n", CORALNPU_RESET_CTRL);
-printk("coralnpu: pc_start offset   = 0x%08x\n", CORALNPU_PC_START);
-printk("coralnpu: status offset     = 0x%08x\n", CORALNPU_STATUS_OFFSET);
-printk("coralnpu: output offset     = 0x%08x\n", CORALNPU_OUTPUT_OFFSET);
+    // 1. Load NPU firmware into ITCM.
+    coralnpu_load_firmware();
 
-// 1. Load NPU firmware into internal memory.
-coralnpu_load_firmware();
+    // 2. Start NPU through highmem CoreCSR.
+    coralnpu_start();
 
-// 2. Read back ITCM at offset 0x4000 to verify FabricMux mapping.
-//    If FabricMux clears bit20, a DTCM read at 0x104000 actually
-//    hits ITCM at 0x4000 (well beyond the 192-word firmware → 0).
-printk("coralnpu diag: ITCM[0x4000] = 0x%08x (expect 0 if beyond fw)\n",
-       npu_read32(0x00004000u));
+    //// 3. Wait for Phase-1 completion.
+    //uint32_t status = coralnpu_wait_done();
+    //if (status != CORALNPU_DONE_MAGIC) {
+    //    printk("coralnpu Phase-1 FAIL: status=0x%08x (expected 0x%08x)\n",
+    //           status, CORALNPU_DONE_MAGIC);
+    //} else {
+    //    printk("coralnpu: Phase-1 DONE_MAGIC OK\n");
+    //}
+//
+    //// 4. Verify Phase-1 output values.
+    //coralnpu_check_outputs();
 
-// 3. Start NPU through highmem CoreCSR at offset 0x200000.
-coralnpu_start();
+    // 5. Enter waveform / halt-and-read loop.
+    // coralnpu_waveform_loop();
+    coralnpu_halt_and_read_loop();
 
-// 4. Read CoreCSR status to see if NPU is actually running.
-printk("coralnpu diag: CoreCSR status = 0x%08x\n",
-       npu_read32(CORALNPU_CORE_STATUS));
-
-// 5. Wait for DONE_MAGIC to confirm NPU firmware is executing.
-printk("coralnpu: waiting for DONE_MAGIC at 0x%08x...\n",
-       CORALNPU_STATUS_OFFSET);
-uint32_t wait_us = 0u;
-uint32_t status = 0u;
-while (wait_us < 500000u) {
-	status = npu_read32(CORALNPU_STATUS_OFFSET);
-	if (status == CORALNPU_DONE_MAGIC) break;
-	k_busy_wait(1000u);
-	wait_us += 1000u;
-}
-printk("coralnpu: DONE_MAGIC %s after ~%u us, status=0x%08x\n",
-       (status == CORALNPU_DONE_MAGIC) ? "OK" : "TIMEOUT",
-       wait_us, status);
-
-// 6. Now try to read the shared counter (may be mapped to ITCM 0x4000).
-printk("coralnpu diag: SHARED[0x%08x] = 0x%08x\n",
-       CORALNPU_SHARED_OFFSET, npu_read32(CORALNPU_SHARED_OFFSET));
-printk("coralnpu diag: ITCM[0x4000] = 0x%08x (FabricMux mapping check)\n",
-       npu_read32(0x00004000u));
-
-// 7. Enter infinite DTCM read loop.
-coralnpu_waveform_read_loop();
-
-printk("coralnpu: unreachable PASS\n");
-return 0;
+    printk("coralnpu: unreachable PASS\n");
+    return 0;
 }

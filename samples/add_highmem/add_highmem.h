@@ -4,9 +4,8 @@
 //
 // CoralNPU firmware image for RvvCoreMiniHighmemAxi.
 // Generated from: coralnpu_vmem/coralnpu_accum_fw_highmem.vmem
-
-#ifndef OPENTITAN_SW_DEVICE_TESTS_CORALNPU_FW_DATA_H_
-#define OPENTITAN_SW_DEVICE_TESTS_CORALNPU_FW_DATA_H_
+#ifndef SAMPLES_ADD_HIGHMEM_ADD_HIGHMEM_H_
+#define SAMPLES_ADD_HIGHMEM_ADD_HIGHMEM_H_
 
 #include <stdint.h>
 #include <stddef.h>
