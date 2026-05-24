@@ -1,0 +1,94 @@
+@verdi rc file Version 1.0
+[General]
+saveDB = TRUE
+relativePath = FALSE
+saveSingleView = FALSE
+saveNWaveWinId = 
+VerdiVersion = Verdi_T-2022.06-SP2
+[KeyNote]
+Line1 = Automatic Backup 0
+Line2 = Save Open Database Information: Yes
+Line3 = Path Option: Absolute Paths
+Line4 = Windows Option: All Windows
+[OneSearch]
+isExisted = FALSE
+[TestBench]
+ConstrViewShow = 0
+InherViewShow = 0
+FSDBMsgShow = 0
+AnnotationShow = 0
+Console = FALSE
+powerDumped = 0
+[fusa]
+fdb_server = 
+fdb_proj = 
+fdb_campaign = 
+fdb_tool = 
+[hb]
+postSimFile = /home/user008/opentitan_dev/opentitan/scratch/jch_j/chip_earlgrey_asic-sim-vcs/0.chip_sw_coralnpu_smoke/latest/waves.fsdb
+syncTime = 0
+viewport = 0 26 1920 1016 0 0 82 1918
+activeNode = "tb.dut.top_earlgrey.u_coralnpu.u_coralnpu_axi.u_core.core"
+activeScope = "tb.dut.top_earlgrey.u_coralnpu.u_coralnpu_axi.u_core.core"
+activeFile = "src/lowrisc_ip_coralnpu_0.1/rtl_vendor/RvvCoreMiniHighmemAxi.sv"
+interactiveMode = False
+viewType = Source
+simulatorMode = False
+sourceBeginLine = 19043
+baMode = False
+srcLineNum = True
+AutoWrap = True
+IdentifyFalseLogic = False
+syncSignal = False
+traceMode = Hierarchical
+showTraceInSchema = True
+paMode = False
+funcMode = False
+powerAwareAnnot = True
+safetyAwareAnnot = True
+amsAnnot = True
+DnDtraceCrossHierOnly = True
+leadingZero = False
+signalPane = False
+SourceVerticalScrollLines = 5
+Scope1 = "tb.dut.top_earlgrey.u_coralnpu.u_coralnpu_axi.u_core.core"
+multipleSelection = 1 19043 2 0 0
+sdfCheckUndef = FALSE
+simFlow = FALSE
+[hb.design]
+importCmd = "-dbdir" "/home/user008/opentitan_dev/opentitan/scratch/jch_j/chip_earlgrey_asic-sim-vcs/default/simv.daidir" 
+invokeDir = /home/user008/zephyr
+[hb.sourceTab.1]
+scope = tb.dut.top_earlgrey.u_coralnpu.u_coralnpu_axi.u_core.core
+File = /home/user008/opentitan_dev/opentitan/scratch/jch_j/chip_earlgrey_asic-sim-vcs/default/fusesoc-work/src/lowrisc_ip_coralnpu_0.1/rtl_vendor/RvvCoreMiniHighmemAxi.sv
+Line = 19044
+[nMemoryManager]
+WaveformFile = /home/user008/opentitan_dev/opentitan/scratch/jch_j/chip_earlgrey_asic-sim-vcs/0.chip_sw_coralnpu_smoke/latest/waves.fsdb
+UserActionNum = 0
+nMemWindowNum = 0
+[wave.0]
+viewPort = 0 25 1920 511 257 86
+primaryWindow = TRUE
+SessionFile = /home/user008/zephyr/verdiLog/novas_autosave.ses.wave.0
+displayGrid = FALSE
+hierarchicalName = FALSE
+snap = TRUE
+displayLeadingZeros = FALSE
+fixDelta = FALSE
+displayCursorMarker = FALSE
+autoUpdate = FALSE
+highlightGlitchs = FALSE
+waveformSyncCursorMarker = FALSE
+waveformSyncHorizontalRange = FALSE
+waveformSyncVerticalscroll = FALSE
+displayErrors = TRUE
+displayMsgSymbols = TRUE
+showMsgDescriptions = TRUE
+autoFit = FALSE
+displayDeltaY = FALSE
+centerCursor = FALSE
+fsaRegMask = TRUE
+fsaCoreMask = TRUE
+fsaSfsmMask = TRUE
+fsaEcrMask = TRUE
+tPropMask = TRUE
