@@ -22,7 +22,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include "add_highmem.h"
+#include "run_speech_commands_runtime_stub_noext_binary.h"
 
 #define CORALNPU_BASE_ADDR       0x40800000u
 
@@ -37,7 +37,7 @@
 //   NPU 0x10060 (SRAM 0x1006) <-> Ibex offset 0x100060
 #define CORALNPU_STATUS_OFFSET   0x00100060u
 #define CORALNPU_OUTPUT_OFFSET   0x00100040u
-#define CORALNPU_SHARED_OFFSET   0x00104000u
+#define CORALNPU_SHARED_OFFSET   0x00100100u
 
 #define CORALNPU_DONE_MAGIC      0x0BADD00Du
 #define CORALNPU_NUM_OUTPUTS     5u
