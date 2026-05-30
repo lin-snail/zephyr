@@ -10,11 +10,13 @@
 
 #include "kws_test_sample.h"
 #include "noext_npu_firmware_manifest.h"
+#include "run_speech_commands_noext_vmem.h"
 
 #define CORALNPU_BASE_ADDR   0x40800000u
 #define CORALNPU_RESET_CTRL  0x00200000u
 #define CORALNPU_PC_START    0x00200004u
 #define CORALNPU_CORE_STATUS 0x00200008u
+#define CORALNPU_SHARED_OFFSET   0x0010FFF0u  /* kDtcmAccumulatorAddress */
 
 #define CORALNPU_STATUS_FAULT    (1u << 1)
 #define INFERENCE_STATUS_BUSY    (-1)
@@ -103,8 +105,7 @@ static void coralnpu_load_firmware(void)
     npu_write32(CORALNPU_RESET_CTRL, 0x1u);
     k_busy_wait(10u);
     uint32_t rst_check = npu_read32(CORALNPU_RESET_CTRL);
-    printk("coralnpu kws: RESET_CTRL after assert = 0x%08x (expected 0x1)
-", rst_check);
+    printk("coralnpu kws: RESET_CTRL after assert = 0x%08x (expected 0x1)\n", rst_check);
 
     printk("coralnpu kws: loading IMEM segments, total file bytes=%u\n",
            (unsigned)NOEXT_NPU_LOAD_FILE_BYTES);
@@ -262,6 +263,13 @@ int main(void)
     /* Load IMEM while in reset, then release */
     coralnpu_load_firmware();
     coralnpu_start();
+    /* Read accumulator (shared counter) once after NPU start -- ref add_highmem halt-and-read. */
+    while(1)
+    {
+        uint32_t accum_val = npu_read32(CORALNPU_SHARED_OFFSET);
+        printk("coralnpu kws: accum @ 0x%08x = 0x%08x\n",
+               CORALNPU_SHARED_OFFSET, accum_val);
+    }
 
     ret = coralnpu_wait_done();
     if (ret != 0) {
