@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// CoralNPU keyword spotting sample -- simplified Zephyr port.
+// Target: opentitan_earlgrey (FPGA)
+
+#include <zephyr/kernel.h>
+#include <zephyr/sys/sys_io.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "kws_test_vectors.h"
+#include "noext_npu_firmware_manifest.h"
+
+#define CORALNPU_BASE_ADDR   0x40800000u
+#define CORALNPU_RESET_CTRL  0x00200000u
+#define CORALNPU_PC_START    0x00200004u
+#define CORALNPU_CORE_STATUS 0x00200008u
+#define CORALNPU_SHARED_OFFSET 0x001000F4u  /* main_accumulator in this firmware */
+
+#define CORALNPU_STATUS_FAULT    (1u << 1)
+#define INFERENCE_STATUS_BUSY    (-1)
+#define INFERENCE_STATUS_DONE    0
+#define POLL_STEP_US             1000000u
+#define POLL_TIMEOUT_US          600000000u
+#define KWS_TEST_SAMPLE_INDEX    0u
+#define KWS_LABEL_NAME_LEN       5u
+
+static const uint8_t *kws_test_vectors_bytes(void)
+{
+    return (const uint8_t *)kws_test_vectors_words;
+}
+
+static const uint8_t *kws_test_input(void)
+{
+    return &kws_test_vectors_bytes()[INPUTS_OFFSET +
+                                     KWS_TEST_SAMPLE_INDEX * NOEXT_NPU_INFERENCE_INPUT_SIZE];
+}
+
+static int32_t kws_test_read_i32(uint32_t offset)
+{
+    const uint8_t *bytes = &kws_test_vectors_bytes()[offset];
+
+    return (int32_t)(((uint32_t)bytes[0] << 0u) |
+                     ((uint32_t)bytes[1] << 8u) |
+                     ((uint32_t)bytes[2] << 16u) |
+                     ((uint32_t)bytes[3] << 24u));
+}
+
+static int32_t kws_test_expected_pred(void)
+{
+    return kws_test_read_i32(BASELINE_PREDS_OFFSET +
+                             KWS_TEST_SAMPLE_INDEX * sizeof(int32_t));
+}
+
+static void kws_test_label_name(int pred, char label[KWS_LABEL_NAME_LEN + 1u])
+{
+    const uint32_t offset = LABEL_NAMES_OFFSET + (uint32_t)pred * KWS_LABEL_NAME_LEN;
+
+    for (uint32_t i = 0u; i < KWS_LABEL_NAME_LEN; ++i) {
+        label[i] = (char)kws_test_vectors_bytes()[offset + i];
+    }
+    label[KWS_LABEL_NAME_LEN] = '\0';
+}
+
+static inline void npu_write32(uint32_t offset, uint32_t value)
+{
+    sys_write32(value, (mem_addr_t)(CORALNPU_BASE_ADDR + offset));
+}
+
+static inline uint32_t npu_read32(uint32_t offset)
+{
+    return sys_read32((mem_addr_t)(CORALNPU_BASE_ADDR + offset));
+}
+
+static void npu_write_bytes(uint32_t offset, const void *src, size_t size)
+{
+    const uint8_t *bytes = (const uint8_t *)src;
+    size_t word_count = size / sizeof(uint32_t);
+
+    for (size_t i = 0; i < word_count; ++i) {
+        uint32_t value =
+            ((uint32_t)bytes[i * 4u + 0u] << 0u) |
+            ((uint32_t)bytes[i * 4u + 1u] << 8u) |
+            ((uint32_t)bytes[i * 4u + 2u] << 16u) |
+            ((uint32_t)bytes[i * 4u + 3u] << 24u);
+
+        npu_write32(offset + (uint32_t)(i * 4u), value);
+    }
+
+    if ((size % sizeof(uint32_t)) != 0u) {
+        size_t tail = word_count * sizeof(uint32_t);
+        uint32_t value = 0u;
+
+        for (size_t i = tail; i < size; ++i) {
+            value |= (uint32_t)bytes[i] << ((i - tail) * 8u);
+        }
+        npu_write32(offset + (uint32_t)tail, value);
+    }
+}
+
+static void npu_read_bytes(uint32_t offset, void *dst, size_t size)
+{
+    uint8_t *bytes = (uint8_t *)dst;
+    size_t word_count = size / sizeof(uint32_t);
+
+    for (size_t i = 0; i < word_count; ++i) {
+        uint32_t value = npu_read32(offset + (uint32_t)(i * 4u));
+
+        bytes[i * 4u + 0u] = (uint8_t)(value >> 0u);
+        bytes[i * 4u + 1u] = (uint8_t)(value >> 8u);
+        bytes[i * 4u + 2u] = (uint8_t)(value >> 16u);
+        bytes[i * 4u + 3u] = (uint8_t)(value >> 24u);
+    }
+
+    if ((size % sizeof(uint32_t)) != 0u) {
+        size_t tail = word_count * sizeof(uint32_t);
+        uint32_t value = npu_read32(offset + (uint32_t)tail);
+
+        for (size_t i = tail; i < size; ++i) {
+            bytes[i] = (uint8_t)(value >> ((i - tail) * 8u));
+        }
+    }
+}
+
+static void npu_zero_bytes(uint32_t offset, size_t size)
+{
+    size_t word_count = size / sizeof(uint32_t);
+
+    for (size_t i = 0; i < word_count; ++i) {
+        npu_write32(offset + (uint32_t)(i * 4u), 0u);
+    }
+
+    if ((size % sizeof(uint32_t)) != 0u) {
+        size_t tail = word_count * sizeof(uint32_t);
+        npu_write32(offset + (uint32_t)tail, 0u);
+    }
+}
+
+/* Load only IMEM (paddr < 0x100000) while NPU is held in reset.
+ * DTCM must NOT be written while in reset -- see coralnpu_load_dtcm(). */
+static void coralnpu_load_firmware(void)
+{
+    npu_write32(CORALNPU_RESET_CTRL, 0x1u);
+    k_busy_wait(10u);
+    uint32_t rst_check = npu_read32(CORALNPU_RESET_CTRL);
+    printk("coralnpu kws: RESET_CTRL after assert = 0x%08x (expected 0x1)\n", rst_check);
+
+    printk("coralnpu kws: loading IMEM segments, total file bytes=%u\n",
+           (unsigned)NOEXT_NPU_LOAD_FILE_BYTES);
+
+    for (uint32_t i = 0u; i < NOEXT_NPU_LOAD_SEGMENT_COUNT; ++i) {
+        const struct noext_npu_load_segment *seg = &noext_npu_load_segments[i];
+
+        if (seg->paddr >= 0x00100000u) {
+            printk("coralnpu kws: skip segment %u (DTCM, written before reset)\n",
+                   (unsigned)i);
+            continue;
+        }
+        printk("coralnpu kws: IMEM segment %u paddr=0x%08x filesz=%u memsz=%u\n",
+               (unsigned)i, seg->paddr, seg->filesz, seg->memsz);
+        npu_write_bytes(seg->paddr, seg->data, seg->filesz);
+        if (seg->memsz > seg->filesz) {
+            npu_zero_bytes(seg->paddr + seg->filesz, seg->memsz - seg->filesz);
+        }
+    }
+}
+
+/* Load DTCM segments (paddr >= 0x100000) BEFORE asserting reset. */
+static void coralnpu_load_dtcm(void)
+{
+    printk("coralnpu kws: loading DTCM segments (before reset)\n");
+
+    for (uint32_t i = 0u; i < NOEXT_NPU_LOAD_SEGMENT_COUNT; ++i) {
+        const struct noext_npu_load_segment *seg = &noext_npu_load_segments[i];
+
+        if (seg->paddr < 0x00100000u) {
+            continue;
+        }
+        printk("coralnpu kws: DTCM segment %u paddr=0x%08x filesz=%u memsz=%u\n",
+               (unsigned)i, seg->paddr, seg->filesz, seg->memsz);
+        npu_write_bytes(seg->paddr, seg->data, seg->filesz);
+        if (seg->memsz > seg->filesz) {
+            npu_zero_bytes(seg->paddr + seg->filesz, seg->memsz - seg->filesz);
+        }
+    }
+}
+
+static void coralnpu_prepare_inference(void)
+{
+    int32_t busy = INFERENCE_STATUS_BUSY;
+
+    npu_write_bytes(NOEXT_NPU_INFERENCE_INPUT_ADDR,
+                    kws_test_input(),
+                    NOEXT_NPU_INFERENCE_INPUT_SIZE);
+    npu_write_bytes(NOEXT_NPU_INFERENCE_STATUS_ADDR, &busy, sizeof(busy));
+    printk("coralnpu kws: input data written, waiting for core to be ready\n");
+}
+
+static void coralnpu_start(void)
+{
+    npu_write32(CORALNPU_RESET_CTRL, 0x1u);  /* re-assert reset (align add_highmem) */
+    npu_write32(CORALNPU_PC_START, NOEXT_NPU_ENTRY_POINT);
+    k_busy_wait(10u);
+    uint32_t pc_rb = npu_read32(CORALNPU_PC_START);
+    printk("coralnpu kws: PC_START readback = 0x%08x (expected 0x%08x)\n",
+           pc_rb, NOEXT_NPU_ENTRY_POINT);
+    npu_write32(CORALNPU_RESET_CTRL, 0x0u);
+    k_busy_wait(10u);
+    uint32_t rst_rb = npu_read32(CORALNPU_RESET_CTRL);
+    printk("coralnpu kws: RESET_CTRL readback = 0x%08x (expected 0x0)\n", rst_rb);
+    printk("coralnpu kws: core released\n");
+}
+
+static int coralnpu_wait_done(void)
+{
+    uint32_t elapsed_us = 0u;
+    int32_t status = INFERENCE_STATUS_BUSY;
+
+    while (elapsed_us < POLL_TIMEOUT_US) {
+        uint32_t cs;
+        uint32_t rst;
+        uint32_t accum;
+        uint32_t toh0;
+        uint32_t toh1;
+        uint32_t trdy;
+        uint32_t fh0;
+
+        npu_read_bytes(NOEXT_NPU_INFERENCE_STATUS_ADDR, &status, sizeof(status));
+        cs = npu_read32(CORALNPU_CORE_STATUS);
+        rst = npu_read32(CORALNPU_RESET_CTRL);
+        accum = npu_read32(CORALNPU_SHARED_OFFSET);
+        toh0 = npu_read32(NOEXT_NPU_TOHOST_ADDR);
+        toh1 = npu_read32(NOEXT_NPU_TOHOST_ADDR + 4u);
+        trdy = npu_read32(NOEXT_NPU_TOHOST_READY_ADDR);
+        fh0 = npu_read32(NOEXT_NPU_FROMHOST_ADDR);
+
+        printk("coralnpu kws: [%u s] status=%d accum=0x%08x rst=0x%08x core=0x%08x\n",
+               elapsed_us / 1000000u, status, accum, rst, cs);
+        printk("  tohost=0x%08x_%08x tohost_ready=0x%08x fromhost=0x%08x\n",
+               toh1, toh0, trdy, fh0);
+
+        if (status == INFERENCE_STATUS_DONE) {
+            printk("coralnpu kws: inference done after ~%u us\n", elapsed_us);
+            return 0;
+        }
+        if ((cs & CORALNPU_STATUS_FAULT) != 0u) {
+            printk("coralnpu kws: core fault, core_status=0x%08x status=%d\n",
+                   cs, status);
+            return -100;
+        }
+        if (status != INFERENCE_STATUS_BUSY) {
+            printk("coralnpu kws: firmware error status=%d\n", status);
+            return status;
+        }
+        k_busy_wait(POLL_STEP_US);
+        elapsed_us += POLL_STEP_US;
+    }
+
+    npu_read_bytes(NOEXT_NPU_INFERENCE_STATUS_ADDR, &status, sizeof(status));
+    printk("coralnpu kws: timeout, core_status=0x%08x status=%d\n",
+           npu_read32(CORALNPU_CORE_STATUS), status);
+    return -1;
+}
+
+static int coralnpu_read_prediction(void)
+{
+    int8_t output[NOEXT_NPU_INFERENCE_OUTPUT_SIZE];
+    int32_t expected_pred = kws_test_expected_pred();
+    char pred_label[KWS_LABEL_NAME_LEN + 1u];
+    char expected_label[KWS_LABEL_NAME_LEN + 1u];
+    int pred = 0;
+
+    /* --- Diagnostic: scan DTCM 0x00100000..0x001000ff after inference.
+     * Non-zero entries reveal where NPU actually wrote output.
+     * Confirms STATUS (0x001000f8) and ACCUM (0x001000f4) values.
+     * If input[0..7] (0x001000100) is zero: NPU startup zeroed the input. */
+    printk("post-infer DTCM scan [0x00100000..0x001000ff]:\n");
+    for (uint32_t _a = 0x00100000u; _a < 0x00100100u; _a += 4u) {
+        uint32_t _v = npu_read32(_a);
+        if (_v != 0u) {
+            printk("  0x%08x: 0x%08x\n", _a, _v);
+        }
+    }
+    {
+        uint32_t post_inp0 = npu_read32(NOEXT_NPU_INFERENCE_INPUT_ADDR);
+        uint32_t post_inp1 = npu_read32(NOEXT_NPU_INFERENCE_INPUT_ADDR + 4u);
+        printk("post-infer: input[0..7]=0x%08x 0x%08x (expect non-zero)\n",
+               post_inp0, post_inp1);
+        if (post_inp0 == 0u && post_inp1 == 0u) {
+            printk("  WARNING: input zeroed by NPU startup -- root cause\n");
+        }
+    }
+
+    npu_read_bytes(NOEXT_NPU_INFERENCE_OUTPUT_ADDR,
+                   output,
+                   NOEXT_NPU_INFERENCE_OUTPUT_SIZE);
+
+    printk("coralnpu kws: output logits:");
+    for (uint32_t i = 0u; i < NOEXT_NPU_INFERENCE_OUTPUT_SIZE; ++i) {
+        printk(" %d", output[i]);
+        if (output[i] > output[pred]) {
+            pred = (int)i;
+        }
+    }
+    printk("\n");
+
+    kws_test_label_name(pred, pred_label);
+    if (expected_pred >= 0 &&
+        expected_pred < (int32_t)(LABEL_NAMES_SIZE / KWS_LABEL_NAME_LEN)) {
+        kws_test_label_name((int)expected_pred, expected_label);
+    } else {
+        expected_label[0] = '\0';
+    }
+
+    printk("coralnpu kws: predicted %d (%s), expected %d (%s)\n",
+           pred, pred_label, expected_pred, expected_label);
+
+    if (pred != expected_pred) {
+        printk("coralnpu kws: prediction mismatch\n");
+        return -1;
+    }
+
+    return 0;
+}
+
+int main(void)
+{
+    int ret;
+
+    printk("coralnpu kws: simplified sample\n");
+    printk("coralnpu kws: base = 0x%08x\n", CORALNPU_BASE_ADDR);
+    printk("coralnpu kws: reset ctrl offset = 0x%08x\n", CORALNPU_RESET_CTRL);
+    printk("coralnpu kws: pc_start offset   = 0x%08x\n", CORALNPU_PC_START);
+    printk("coralnpu kws: status addr       = 0x%08x\n",
+           NOEXT_NPU_INFERENCE_STATUS_ADDR);
+    printk("coralnpu kws: output addr       = 0x%08x\n",
+           NOEXT_NPU_INFERENCE_OUTPUT_ADDR);
+
+    /* Write DTCM and input BEFORE asserting reset (DTCM writes hang in reset) */
+    coralnpu_load_dtcm();
+    coralnpu_prepare_inference();
+
+    /* --- Diagnostic: verify DTCM before NPU start ---
+     * input[0..7] should be non-zero (0xece1e9eb ... for sample 0).
+     * status must be -1.  output must be 0.
+     * If input is 0 here the prepare_inference write failed. */
+    {
+        uint32_t pre_inp0 = npu_read32(NOEXT_NPU_INFERENCE_INPUT_ADDR);
+        uint32_t pre_inp1 = npu_read32(NOEXT_NPU_INFERENCE_INPUT_ADDR + 4u);
+        int32_t  pre_status;
+        npu_read_bytes(NOEXT_NPU_INFERENCE_STATUS_ADDR, &pre_status,
+                       sizeof(pre_status));
+        uint32_t pre_out = npu_read32(NOEXT_NPU_INFERENCE_OUTPUT_ADDR);
+        printk("pre-start: input[0..7]=0x%08x 0x%08x (expect non-zero)\n",
+               pre_inp0, pre_inp1);
+        printk("pre-start: status=%d (expect -1)\n", pre_status);
+        printk("pre-start: output=0x%08x (expect 0x0)\n", pre_out);
+    }
+
+    /* Load IMEM while in reset, then release */
+    coralnpu_load_firmware();
+    coralnpu_start();
+    {
+        uint32_t accum_val = npu_read32(CORALNPU_SHARED_OFFSET);
+        printk("coralnpu kws: accum @ 0x%08x = 0x%08x\n",
+               CORALNPU_SHARED_OFFSET, accum_val);
+    }
+
+    ret = coralnpu_wait_done();
+    if (ret != 0) {
+        printk("coralnpu kws: FAIL ret=%d\n", ret);
+        return ret;
+    }
+
+    ret = coralnpu_read_prediction();
+    if (ret != 0) {
+        printk("coralnpu kws: FAIL ret=%d\n", ret);
+        return ret;
+    }
+
+    printk("coralnpu kws: PASS\n");
+    return 0;
+}

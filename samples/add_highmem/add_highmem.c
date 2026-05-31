@@ -13,16 +13,16 @@
 //   0x200000 - 0x200FFF : CoreCSR
 //
 // NPU firmware behaviour (add_highmem.h):
-//   0x100040 : output[0..4] = 1,2,3,4,5 (phase-1)
-//   0x100060 : DONE_MAGIC = 0x0BADD00D  (phase-1 done flag)
-//   0x104000 : shared counter used by phase-2 loop
+//   0x1000d4 : output value written by NPU (phase-1)
+//   0x1000d8 : DONE_MAGIC = 0x0BADD00D then overwritten with return value
+//   0x101000 : shared counter used by phase-2 loop (counts 2..257, then frozen)
 
 #include <zephyr/kernel.h>
 #include <zephyr/sys/sys_io.h>
 #include <stdint.h>
 #include <stddef.h>
 
-#include "run_speech_commands_runtime_stub_noext_binary.h"
+#include "longadd.h"
 
 #define CORALNPU_BASE_ADDR       0x40800000u
 
@@ -33,11 +33,11 @@
 
 // NPU DTCM output/status offsets.
 // FabricMux masks Ibex offset with 0xFFEFFFFF (clears bit20).
-//   NPU 0x10040 (SRAM 0x1004) <-> Ibex offset 0x100040
-//   NPU 0x10060 (SRAM 0x1006) <-> Ibex offset 0x100060
-#define CORALNPU_STATUS_OFFSET   0x00100060u
-#define CORALNPU_OUTPUT_OFFSET   0x00100040u
-#define CORALNPU_SHARED_OFFSET   0x00100100u
+//   NPU 0x1000d4 (SRAM 0xd4)  <-> Ibex offset 0x1000d4  (output value)
+//   NPU 0x1000d8 (SRAM 0xd8)  <-> Ibex offset 0x1000d8  (DONE_MAGIC / result)
+#define CORALNPU_STATUS_OFFSET   0x001000d8u
+#define CORALNPU_OUTPUT_OFFSET   0x001000d4u
+#define CORALNPU_SHARED_OFFSET   0x00101000u
 
 #define CORALNPU_DONE_MAGIC      0x0BADD00Du
 #define CORALNPU_NUM_OUTPUTS     5u
