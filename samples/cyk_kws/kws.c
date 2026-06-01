@@ -22,6 +22,12 @@
 #define INFERENCE_STATUS_DONE    0
 #define POLL_STEP_US             1000u
 #define POLL_TIMEOUT_US          600000000u
+#define POLL_HEARTBEAT_US        1000000u
+#define HTIF_SYS_WRITE           64u
+#define HTIF_LOG_CHUNK_BYTES     96u
+#define NPU_RESOLVER_BASE        0x001ffea4u
+#define NPU_RESOLVER_REG_SIZE    28u
+#define NPU_RESOLVER_REG_COUNT   5u
 #define KWS_TEST_SAMPLE_INDEX    0u
 #define KWS_LABEL_NAME_LEN       5u
 
@@ -72,6 +78,38 @@ static inline uint32_t npu_read32(uint32_t offset)
     return sys_read32((mem_addr_t)(CORALNPU_BASE_ADDR + offset));
 }
 
+static inline void npu_write64(uint32_t offset, uint64_t value)
+{
+    npu_write32(offset, (uint32_t)value);
+    npu_write32(offset + 4u, (uint32_t)(value >> 32u));
+}
+
+static inline uint64_t npu_read64(uint32_t offset)
+{
+    uint64_t lo = npu_read32(offset);
+    uint64_t hi = npu_read32(offset + 4u);
+
+    return lo | (hi << 32u);
+}
+
+static void npu_write8(uint32_t offset, uint8_t value)
+{
+    uint32_t aligned_offset = offset & ~0x3u;
+    uint32_t shift = (offset & 0x3u) * 8u;
+    uint32_t word = npu_read32(aligned_offset);
+
+    word = (word & ~(0xffu << shift)) | ((uint32_t)value << shift);
+    npu_write32(aligned_offset, word);
+}
+
+static uint8_t npu_read8(uint32_t offset)
+{
+    uint32_t aligned_offset = offset & ~0x3u;
+    uint32_t shift = (offset & 0x3u) * 8u;
+
+    return (uint8_t)(npu_read32(aligned_offset) >> shift);
+}
+
 static const char *coralnpu_progress_name(uint32_t value)
 {
     switch (value) {
@@ -114,6 +152,13 @@ static void npu_write_bytes(uint32_t offset, const void *src, size_t size)
     const uint8_t *bytes = (const uint8_t *)src;
     size_t word_count = size / sizeof(uint32_t);
 
+    if ((offset & 0x3u) != 0u) {
+        for (size_t i = 0; i < size; ++i) {
+            npu_write8(offset + (uint32_t)i, bytes[i]);
+        }
+        return;
+    }
+
     for (size_t i = 0; i < word_count; ++i) {
         uint32_t value =
             ((uint32_t)bytes[i * 4u + 0u] << 0u) |
@@ -126,12 +171,10 @@ static void npu_write_bytes(uint32_t offset, const void *src, size_t size)
 
     if ((size % sizeof(uint32_t)) != 0u) {
         size_t tail = word_count * sizeof(uint32_t);
-        uint32_t value = 0u;
 
         for (size_t i = tail; i < size; ++i) {
-            value |= (uint32_t)bytes[i] << ((i - tail) * 8u);
+            npu_write8(offset + (uint32_t)i, bytes[i]);
         }
-        npu_write32(offset + (uint32_t)tail, value);
     }
 }
 
@@ -139,6 +182,13 @@ static void npu_read_bytes(uint32_t offset, void *dst, size_t size)
 {
     uint8_t *bytes = (uint8_t *)dst;
     size_t word_count = size / sizeof(uint32_t);
+
+    if ((offset & 0x3u) != 0u) {
+        for (size_t i = 0; i < size; ++i) {
+            bytes[i] = npu_read8(offset + (uint32_t)i);
+        }
+        return;
+    }
 
     for (size_t i = 0; i < word_count; ++i) {
         uint32_t value = npu_read32(offset + (uint32_t)(i * 4u));
@@ -161,6 +211,12 @@ static void npu_read_bytes(uint32_t offset, void *dst, size_t size)
 
 static void npu_zero_bytes(uint32_t offset, size_t size)
 {
+    while (size > 0u && (offset & 0x3u) != 0u) {
+        npu_write8(offset, 0u);
+        ++offset;
+        --size;
+    }
+
     size_t word_count = size / sizeof(uint32_t);
 
     for (size_t i = 0; i < word_count; ++i) {
@@ -169,7 +225,93 @@ static void npu_zero_bytes(uint32_t offset, size_t size)
 
     if ((size % sizeof(uint32_t)) != 0u) {
         size_t tail = word_count * sizeof(uint32_t);
-        npu_write32(offset + (uint32_t)tail, 0u);
+
+        for (size_t i = tail; i < size; ++i) {
+            npu_write8(offset + (uint32_t)i, 0u);
+        }
+    }
+}
+
+static void coralnpu_htif_dump_write(uint32_t buffer_addr, uint32_t size)
+{
+    char chunk[HTIF_LOG_CHUNK_BYTES + 1u];
+
+    while (size > 0u) {
+        uint32_t chunk_size = size;
+
+        if (chunk_size > HTIF_LOG_CHUNK_BYTES) {
+            chunk_size = HTIF_LOG_CHUNK_BYTES;
+        }
+
+        npu_read_bytes(buffer_addr, chunk, chunk_size);
+        for (uint32_t i = 0u; i < chunk_size; ++i) {
+            if (chunk[i] == '\0') {
+                chunk[i] = ' ';
+            }
+        }
+        chunk[chunk_size] = '\0';
+        printk("coralnpu htif: %s", chunk);
+
+        buffer_addr += chunk_size;
+        size -= chunk_size;
+    }
+}
+
+static void coralnpu_service_htif(void)
+{
+    uint64_t tohost_ready = npu_read64(NOEXT_NPU_TOHOST_READY_ADDR);
+
+    if (tohost_ready == 0u) {
+        return;
+    }
+
+    uint64_t tohost = npu_read64(NOEXT_NPU_TOHOST_ADDR);
+
+    if ((tohost & 0x1u) != 0u) {
+        printk("coralnpu htif: exit status=%u\n", (uint32_t)(tohost >> 1u));
+    } else if (tohost != 0u) {
+        uint32_t packet_addr = (uint32_t)tohost;
+        uint32_t syscall_num = (uint32_t)npu_read64(packet_addr + 0u);
+        uint32_t arg0 = (uint32_t)npu_read64(packet_addr + 8u);
+        uint32_t arg1 = (uint32_t)npu_read64(packet_addr + 16u);
+        uint32_t arg2 = (uint32_t)npu_read64(packet_addr + 24u);
+        uint64_t retval = 0u;
+
+        if (syscall_num == HTIF_SYS_WRITE) {
+            if (arg2 != 0u) {
+                coralnpu_htif_dump_write(arg1, arg2);
+            }
+            retval = arg2;
+        } else {
+            printk("coralnpu htif: syscall=%u a0=0x%08x a1=0x%08x a2=0x%08x\n",
+                   syscall_num, arg0, arg1, arg2);
+        }
+
+        npu_write64(packet_addr + 0u, retval);
+    }
+
+    npu_write64(NOEXT_NPU_TOHOST_ADDR, 0u);
+    npu_write64(NOEXT_NPU_TOHOST_READY_ADDR, 0u);
+    npu_write64(NOEXT_NPU_FROMHOST_ADDR, 1u);
+    npu_write64(NOEXT_NPU_FROMHOST_READY_ADDR, 1u);
+}
+
+static void coralnpu_dump_resolver(void)
+{
+    uint32_t registrations_len = npu_read32(NPU_RESOLVER_BASE + 144u);
+    uint32_t num_builtin_ops = npu_read32(NPU_RESOLVER_BASE + 188u);
+
+    printk("coralnpu resolver: base=0x%08x registrations_len=%u num_builtin_ops=%u\n",
+           NPU_RESOLVER_BASE, registrations_len, num_builtin_ops);
+
+    for (uint32_t i = 0u; i < NPU_RESOLVER_REG_COUNT; ++i) {
+        uint32_t reg_base = NPU_RESOLVER_BASE + 4u + i * NPU_RESOLVER_REG_SIZE;
+        uint32_t builtin_code = npu_read32(reg_base + 20u);
+        uint32_t builtin_codes_entry = npu_read32(NPU_RESOLVER_BASE + 148u + i * 4u);
+        uint32_t parser_entry = npu_read32(NPU_RESOLVER_BASE + 168u + i * 4u);
+
+        printk("coralnpu resolver: reg[%u] builtin=%u builtin_codes[%u]=%u parser=0x%08x\n",
+               i, builtin_code, i, builtin_codes_entry, parser_entry);
     }
 }
 
@@ -253,6 +395,7 @@ static int coralnpu_wait_done(void)
     uint32_t elapsed_us = 0u;
     int32_t status = INFERENCE_STATUS_BUSY;
     uint32_t last_accum = 0xffffffffu;
+    uint32_t last_heartbeat_us = 0u;
 
     while (elapsed_us < POLL_TIMEOUT_US) {
         uint32_t cs;
@@ -264,6 +407,7 @@ static int coralnpu_wait_done(void)
         uint32_t fh0;
 
         npu_read_bytes(NOEXT_NPU_INFERENCE_STATUS_ADDR, &status, sizeof(status));
+        coralnpu_service_htif();
         cs = npu_read32(CORALNPU_CORE_STATUS);
         rst = npu_read32(CORALNPU_RESET_CTRL);
         accum = npu_read32(CORALNPU_SHARED_OFFSET);
@@ -272,7 +416,8 @@ static int coralnpu_wait_done(void)
         trdy = npu_read32(NOEXT_NPU_TOHOST_READY_ADDR);
         fh0 = npu_read32(NOEXT_NPU_FROMHOST_ADDR);
 
-        if (accum != last_accum) {
+        if (accum != last_accum ||
+            elapsed_us - last_heartbeat_us >= POLL_HEARTBEAT_US) {
             const char *name = coralnpu_progress_name(accum);
 
             printk("coralnpu kws: progress @%u us accum=0x%08x",
@@ -284,6 +429,7 @@ static int coralnpu_wait_done(void)
             printk("  tohost=0x%08x_%08x tohost_ready=0x%08x fromhost=0x%08x\n",
                    toh1, toh0, trdy, fh0);
             last_accum = accum;
+            last_heartbeat_us = elapsed_us;
         }
 
         if (status == INFERENCE_STATUS_DONE) {
@@ -293,10 +439,12 @@ static int coralnpu_wait_done(void)
         if ((cs & CORALNPU_STATUS_FAULT) != 0u) {
             printk("coralnpu kws: core fault, core_status=0x%08x status=%d\n",
                    cs, status);
+            coralnpu_dump_resolver();
             return -100;
         }
         if (status != INFERENCE_STATUS_BUSY) {
             printk("coralnpu kws: firmware error status=%d\n", status);
+            coralnpu_dump_resolver();
             return status;
         }
         k_busy_wait(POLL_STEP_US);
@@ -375,6 +523,7 @@ int main(void)
     int ret;
 
     printk("coralnpu kws: simplified sample\n");
+    printk("coralnpu kws: patch = rvv-copy-x13 + htif-ack + resolver-dump\n");
     printk("coralnpu kws: base = 0x%08x\n", CORALNPU_BASE_ADDR);
     printk("coralnpu kws: reset ctrl offset = 0x%08x\n", CORALNPU_RESET_CTRL);
     printk("coralnpu kws: pc_start offset   = 0x%08x\n", CORALNPU_PC_START);
