@@ -20,7 +20,7 @@
 #define CORALNPU_STATUS_FAULT    (1u << 1)
 #define INFERENCE_STATUS_BUSY    (-1)
 #define INFERENCE_STATUS_DONE    0
-#define POLL_STEP_US             1000000u
+#define POLL_STEP_US             1000u
 #define POLL_TIMEOUT_US          600000000u
 #define KWS_TEST_SAMPLE_INDEX    0u
 #define KWS_LABEL_NAME_LEN       5u
@@ -70,6 +70,43 @@ static inline void npu_write32(uint32_t offset, uint32_t value)
 static inline uint32_t npu_read32(uint32_t offset)
 {
     return sys_read32((mem_addr_t)(CORALNPU_BASE_ADDR + offset));
+}
+
+static const char *coralnpu_progress_name(uint32_t value)
+{
+    switch (value) {
+    case 0x1000u: return "main: model loaded";
+    case 0x10ffu: return "main: model version mismatch";
+    case 0x2000u: return "main: register ops";
+    case 0x20ffu: return "main: register ops failed";
+    case 0x2100u: return "ops: AddResizeBilinear";
+    case 0x21ffu: return "ops: AddResizeBilinear failed";
+    case 0x2200u: return "ops: AddConv2D";
+    case 0x22ffu: return "ops: AddConv2D failed";
+    case 0x2300u: return "ops: AddMaxPool2D";
+    case 0x23ffu: return "ops: AddMaxPool2D failed";
+    case 0x2400u: return "ops: AddReshape";
+    case 0x24ffu: return "ops: AddReshape failed";
+    case 0x2500u: return "ops: AddFullyConnected";
+    case 0x25ffu: return "ops: AddFullyConnected failed";
+    case 0x2600u: return "ops: done";
+    case 0x3000u: return "main: interpreter ctor";
+    case 0x3100u: return "main: AllocateTensors";
+    case 0x31ffu: return "main: AllocateTensors failed";
+    case 0x3200u: return "main: RunInference";
+    case 0x4000u: return "infer: validate input";
+    case 0x40ffu: return "infer: input invalid";
+    case 0x4100u: return "infer: copy input";
+    case 0x4200u: return "infer: invoke";
+    case 0x42ffu: return "infer: invoke failed";
+    case 0x4300u: return "infer: validate output";
+    case 0x43ffu: return "infer: output invalid";
+    case 0x4400u: return "infer: copy output";
+    case 0x4500u: return "infer: done";
+    case 0x5000u: return "main: success";
+    case 0x50ffu: return "main: failure";
+    default: return "";
+    }
 }
 
 static void npu_write_bytes(uint32_t offset, const void *src, size_t size)
@@ -215,6 +252,7 @@ static int coralnpu_wait_done(void)
 {
     uint32_t elapsed_us = 0u;
     int32_t status = INFERENCE_STATUS_BUSY;
+    uint32_t last_accum = 0xffffffffu;
 
     while (elapsed_us < POLL_TIMEOUT_US) {
         uint32_t cs;
@@ -234,10 +272,19 @@ static int coralnpu_wait_done(void)
         trdy = npu_read32(NOEXT_NPU_TOHOST_READY_ADDR);
         fh0 = npu_read32(NOEXT_NPU_FROMHOST_ADDR);
 
-        printk("coralnpu kws: [%u s] status=%d accum=0x%08x rst=0x%08x core=0x%08x\n",
-               elapsed_us / 1000000u, status, accum, rst, cs);
-        printk("  tohost=0x%08x_%08x tohost_ready=0x%08x fromhost=0x%08x\n",
-               toh1, toh0, trdy, fh0);
+        if (accum != last_accum) {
+            const char *name = coralnpu_progress_name(accum);
+
+            printk("coralnpu kws: progress @%u us accum=0x%08x",
+                   elapsed_us, accum);
+            if (name[0] != '\0') {
+                printk(" (%s)", name);
+            }
+            printk(" status=%d rst=0x%08x core=0x%08x\n", status, rst, cs);
+            printk("  tohost=0x%08x_%08x tohost_ready=0x%08x fromhost=0x%08x\n",
+                   toh1, toh0, trdy, fh0);
+            last_accum = accum;
+        }
 
         if (status == INFERENCE_STATUS_DONE) {
             printk("coralnpu kws: inference done after ~%u us\n", elapsed_us);

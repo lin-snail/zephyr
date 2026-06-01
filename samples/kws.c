@@ -39,81 +39,116 @@ using SpeechCommandsOpResolver = tflite::MicroMutableOpResolver<5>;
 using coralnpu_v2::opt::litert_micro::Register_CONV_2D;
 using coralnpu_v2::opt::litert_micro::Register_MAX_POOL_2D;
 
+void SetProgress(uint32_t value) { main_accumulator = value; }
+
 TfLiteStatus RegisterOps(SpeechCommandsOpResolver& resolver) {
-  main_accumulator = 20;
-  TF_LITE_ENSURE_STATUS(resolver.AddResizeBilinear());
-  main_accumulator = 21;
-  TF_LITE_ENSURE_STATUS(resolver.AddConv2D(Register_CONV_2D()));
-  main_accumulator = 22;
-  TF_LITE_ENSURE_STATUS(resolver.AddMaxPool2D(Register_MAX_POOL_2D()));
-  main_accumulator = 23;
-  TF_LITE_ENSURE_STATUS(resolver.AddReshape());
-  main_accumulator = 24;
-  TF_LITE_ENSURE_STATUS(resolver.AddFullyConnected());
-  main_accumulator = 25;
+  SetProgress(0x2100);
+  TfLiteStatus status = resolver.AddResizeBilinear();
+  if (status != kTfLiteOk) {
+    SetProgress(0x21ff);
+    return status;
+  }
+
+  SetProgress(0x2200);
+  status = resolver.AddConv2D(Register_CONV_2D());
+  if (status != kTfLiteOk) {
+    SetProgress(0x22ff);
+    return status;
+  }
+
+  SetProgress(0x2300);
+  status = resolver.AddMaxPool2D(Register_MAX_POOL_2D());
+  if (status != kTfLiteOk) {
+    SetProgress(0x23ff);
+    return status;
+  }
+
+  SetProgress(0x2400);
+  status = resolver.AddReshape();
+  if (status != kTfLiteOk) {
+    SetProgress(0x24ff);
+    return status;
+  }
+
+  SetProgress(0x2500);
+  status = resolver.AddFullyConnected();
+  if (status != kTfLiteOk) {
+    SetProgress(0x25ff);
+    return status;
+  }
+
+  SetProgress(0x2600);
   return kTfLiteOk;
 }
 
 int RunInference(tflite::MicroInterpreter& interpreter) {
+  SetProgress(0x4000);
   TfLiteTensor* input = interpreter.input(0);
   if (input == nullptr || input->bytes != kInputSize ||
       input->type != kTfLiteInt8) {
+    SetProgress(0x40ff);
     return -3;
   }
 
+  SetProgress(0x4100);
   coralnpu_v2::opt::Memcpy(input->data.data, inference_input, kInputSize);
 
+  SetProgress(0x4200);
   if (interpreter.Invoke() != kTfLiteOk) {
+    SetProgress(0x42ff);
     return -4;
   }
 
+  SetProgress(0x4300);
   TfLiteTensor* output = interpreter.output(0);
   if (output == nullptr || output->bytes != kOutputSize ||
       output->type != kTfLiteInt8) {
+    SetProgress(0x43ff);
     return -5;
   }
 
+  SetProgress(0x4400);
   coralnpu_v2::opt::Memcpy(inference_output, output->data.data, kOutputSize);
+  SetProgress(0x4500);
   return 0;
 }
 
 }  // namespace
 
 int main() {
-  main_accumulator += 1;
+  SetProgress(0x1000);
   const tflite::Model* model = tflite::GetModel(g_speech_commands_model);
 
   if (model->version() != TFLITE_SCHEMA_VERSION) {
-    main_accumulator += 1;
+    SetProgress(0x10ff);
     inference_status = -10;
     return -1;
   }
 
-  main_accumulator += 1;
-  main_accumulator = 10;
+  SetProgress(0x2000);
   SpeechCommandsOpResolver resolver;
-  main_accumulator = 11;
   if (RegisterOps(resolver) != kTfLiteOk) {
-    main_accumulator += 1;
+    SetProgress(0x20ff);
     inference_status = -11;
     return -1;
   }
 
-  main_accumulator += 1;
+  SetProgress(0x3000);
   tflite::MicroInterpreter interpreter(model, resolver, tensor_arena,
                                        kTensorArenaSize, nullptr, nullptr,
                                        true);
 
+  SetProgress(0x3100);
   if (interpreter.AllocateTensors() != kTfLiteOk) {
-    main_accumulator += 1;
+    SetProgress(0x31ff);
     inference_status = -2;
     return -1;
   }
 
-  main_accumulator += 1;
+  SetProgress(0x3200);
   inference_status = -1;
   const int result = RunInference(interpreter);
-  main_accumulator += 1;
+  SetProgress(result == 0 ? 0x5000 : 0x50ff);
   inference_status = result;
   return result == 0 ? 0 : -1;
 }
