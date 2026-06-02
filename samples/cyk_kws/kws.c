@@ -9,7 +9,8 @@
 #include <stdint.h>
 
 #include "kws_test_vectors.h"
-#include "noext_npu_firmware_manifest_v2.h"
+#include "noext_npu_firmware_manifest.h"
+
 
 #define CORALNPU_BASE_ADDR   0x40800000u
 #define CORALNPU_RESET_CTRL  0x00200000u

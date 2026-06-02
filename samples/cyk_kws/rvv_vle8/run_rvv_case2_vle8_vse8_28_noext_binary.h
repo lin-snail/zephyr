@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// CoralNPU RVV `vle8/vse8` case-2 firmware image.
+// Generated from samples/cyk_kws/rvv_vle8/run_rvv_case2_vle8_vse8_28_noext_binary.vmem.
+
+#ifndef SAMPLES_CYK_KWS_RVV_VLE8_RUN_RVV_CASE2_VLE8_VSE8_28_NOEXT_BINARY_H_
+#define SAMPLES_CYK_KWS_RVV_VLE8_RUN_RVV_CASE2_VLE8_VSE8_28_NOEXT_BINARY_H_
+
+#include <stddef.h>
+#include <stdint.h>
+
+struct rvv_vle8_load_segment {
+        uint32_t paddr;
+        uint32_t word_count;
+        const uint32_t *data;
+};
+
+#define RVV_VLE8_ENTRY_POINT           0x00000000u
+#define RVV_VLE8_IMEM_WORDS            268u
+#define RVV_VLE8_DTCM_WORDS            9u
+#define RVV_VLE8_LOAD_SEGMENT_COUNT    2u
+#define RVV_VLE8_STATUS_ADDR           0x001000f0u
+#define RVV_VLE8_SRC_ADDR              0x001000d0u
+#define RVV_VLE8_DST_ADDR              0x00100110u
+#define RVV_VLE8_DATA_BYTES            28u
+
+static const uint32_t rvv_vle8_imem[RVV_VLE8_IMEM_WORDS] = {
+        0xb0205073u, 0xb8205073u, 0xb0202573u, 0xb82025f3u,
+        0x00200117u, 0xff010113u, 0x00101197u, 0x8b818193u,
+        0x00000213u, 0x00000313u, 0x00000393u, 0x00000413u,
+        0x00000493u, 0x00000593u, 0x00000613u, 0x00000693u,
+        0x00000713u, 0x00000793u, 0x00000813u, 0x00000893u,
+        0x00000913u, 0x00000993u, 0x00000a13u, 0x00000a93u,
+        0x00000b13u, 0x00000b93u, 0x00000c13u, 0x00000c93u,
+        0x00000d13u, 0x00000d93u, 0x00000e13u, 0x00000e93u,
+        0x00000f13u, 0x00000f93u, 0x83018513u, 0x00100597u,
+        0x0a058593u, 0x32c000efu, 0x43000413u, 0x43000493u,
+        0x00947a63u, 0x00042283u, 0x000280e7u, 0x00440413u,
+        0xfe946ae3u, 0x00000297u, 0x1c428293u, 0x30529073u,
+        0x000062b7u, 0x60028293u, 0x3002a073u, 0x00100297u,
+        0x02828293u, 0x0badd537u, 0x00d50513u, 0x00a2a023u,
+        0x00000513u, 0x00000593u, 0x00000097u, 0x0e808093u,
+        0x000080e7u, 0x00050913u, 0x188000efu, 0x43000413u,
+        0x43000493u, 0x00940a63u, 0xffc48493u, 0x0004a283u,
+        0x000280e7u, 0xfe941ae3u, 0x00090513u, 0x00100297u,
+        0xfd828293u, 0x00a2a023u, 0x00050663u, 0x00100073u,
+        0x0100006fu, 0xb0202573u, 0xb82025f3u, 0x08000073u,
+        0x0000006fu, 0x80a1ae23u, 0x001017b7u, 0x00a7a023u,
+        0x00008067u, 0xfe010113u, 0x00112e23u, 0x00812c23u,
+        0x02010413u, 0x00100797u, 0xf6c78793u, 0xfef42623u,
+        0x84018793u, 0xfef42423u, 0x10100513u, 0xfc9ff0efu,
+        0xfec42703u, 0xfe842783u, 0x01c00293u, 0x0c02f357u,
+        0x02070087u, 0x020780a7u, 0x00670733u, 0x006787b3u,
+        0x406282b3u, 0xfe0294e3u, 0xfee42623u, 0xfef42423u,
+        0x10200513u, 0xf91ff0efu, 0x00000013u, 0x00000013u,
+        0x01c12083u, 0x01812403u, 0x02010113u, 0x00008067u,
+        0xff010113u, 0x00112623u, 0x00812423u, 0xfff00793u,
+        0x82f1a023u, 0x10000513u, 0xf5dff0efu, 0xf69ff0efu,
+        0x00000413u, 0x84018613u, 0x00100697u, 0xed868693u,
+        0x01c00593u, 0x008607b3u, 0x0007c783u, 0x00868733u,
+        0x00074703u, 0x04f71463u, 0x00140413u, 0xfeb414e3u,
+        0x00000793u, 0x00000513u, 0x84018593u, 0x01c00613u,
+        0x00f58733u, 0x00074703u, 0x0077f693u, 0x00d71733u,
+        0x00e54533u, 0x00178793u, 0xfec794e3u, 0xef9ff0efu,
+        0x8201a023u, 0x00000013u, 0xffdff06fu, 0x20040513u,
+        0xee5ff0efu, 0xff600793u, 0x408787b3u, 0x82f1a023u,
+        0x00000013u, 0xffdff06fu, 0x00100073u, 0x0000006fu,
+        0x00050593u, 0x00000513u, 0x0040006fu, 0xfd010113u,
+        0x01512a23u, 0x01612823u, 0x01712623u, 0x01912223u,
+        0x02112623u, 0x02812423u, 0x02912223u, 0x03212023u,
+        0x01312e23u, 0x01412c23u, 0x01812423u, 0x00050c93u,
+        0x00058b13u, 0x83018a93u, 0x00100b93u, 0x000aa483u,
+        0x02048063u, 0x0044a403u, 0x0884a983u, 0xfff40913u,
+        0x00241413u, 0x00898a33u, 0x00848433u, 0x02095c63u,
+        0x02c12083u, 0x02812403u, 0x02412483u, 0x02012903u,
+        0x01c12983u, 0x01812a03u, 0x01412a83u, 0x01012b03u,
+        0x00c12b83u, 0x00812c03u, 0x00412c83u, 0x03010113u,
+        0x00008067u, 0x020b0063u, 0x00099a63u, 0xfff90913u,
+        0xffca0a13u, 0xffc40413u, 0xfb5ff06fu, 0x07ca2783u,
+        0xff6796e3u, 0x0044a703u, 0x00442783u, 0xfff70713u,
+        0x03271e63u, 0x0124a223u, 0xfc078ae3u, 0x0044ac03u,
+        0x00098a63u, 0x1009a683u, 0x012b9733u, 0x00d776b3u,
+        0x02069263u, 0x000780e7u, 0x0044a783u, 0xf58798e3u,
+        0x000aa783u, 0xfaf484e3u, 0xf45ff06fu, 0x00042223u,
+        0xfc9ff06fu, 0x1049a683u, 0xffca2583u, 0x00d77733u,
+        0x00071863u, 0x000c8513u, 0x000780e7u, 0xfcdff06fu,
+        0x00058513u, 0x000780e7u, 0xfc1ff06fu, 0x00000000u,
+        0x02b57063u, 0x00b562b3u, 0x0032f293u, 0x00029e63u,
+        0x00052023u, 0x00450513u, 0xfeb56ce3u, 0x00008067u,
+        0x00b51463u, 0x00008067u, 0x00100073u, 0x02b57c63u,
+        0x00b562b3u, 0x00c2e2b3u, 0x0032f293u, 0x02029863u,
+        0x40c502b3u, 0x40a58333u, 0x0262e263u, 0x00062283u,
+        0x00460613u, 0x00552023u, 0x00450513u, 0xfeb568e3u,
+        0x00008067u, 0x00b51463u, 0x00008067u, 0x00100073u
+};
+
+static const uint32_t rvv_vle8_dtcm[RVV_VLE8_DTCM_WORDS] = {
+        0x13121110u, 0x17161514u, 0x1b1a1918u, 0x1f1e1d1cu, 0x23222120u, 0x27262524u, 0x2b2a2928u, 0x00000000u, 0x00000001u,
+};
+
+static const struct rvv_vle8_load_segment rvv_vle8_segments[RVV_VLE8_LOAD_SEGMENT_COUNT] = {
+        { 0x00000000u, RVV_VLE8_IMEM_WORDS, rvv_vle8_imem },
+        { 0x001000d0u, RVV_VLE8_DTCM_WORDS, rvv_vle8_dtcm },
+};
+
+static const char rvv_vle8_source_vmem[] =
+        "samples/cyk_kws/rvv_vle8/run_rvv_case2_vle8_vse8_28_noext_binary.vmem";
+
+#endif  // SAMPLES_CYK_KWS_RVV_VLE8_RUN_RVV_CASE2_VLE8_VSE8_28_NOEXT_BINARY_H_
