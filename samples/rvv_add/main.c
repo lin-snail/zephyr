@@ -1,39 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// OpenTitan host-side CoralNPU RVV vadd smoke test.
-//
-// This sample loads `coralnpu_vadd_fw.vmem` into CoralNPU ITCM, releases the
-// NPU, and verifies that the firmware executes past the RVV instructions by
-// polling a done marker in DTCM. The current firmware image only exposes
-// completion through DTCM status, so validation here is "instruction executes
-// without trapping" rather than "check a stored vector result".
+// OpenTitan host-side CoralNPU RVV `vadd.vi` test.
 
+#include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <errno.h>
 
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/sys_io.h>
 
-#include "coralnpu_vadd_fw_data.h"
+#include "run_rvv_case4_vadd_vi_noext_binary.h"
 
 #define CORALNPU_BASE_ADDR    0x40800000u
-
 #define CORALNPU_RESET_CTRL   0x00200000u
 #define CORALNPU_PC_START     0x00200004u
 #define CORALNPU_CORE_STATUS  0x00200008u
 
-#define CORALNPU_ITCM_BASE    0x00000000u
-#define CORALNPU_DTCM_BASE    0x00100000u
-
-#define CORALNPU_DONE_ADDR    0x00100000u
-#define CORALNPU_DONE_MAGIC   0x0BADD00Du
 #define CORALNPU_STATUS_FAULT (1u << 1)
+#define RVV_VADD_VI_DONE_MAGIC 0x0BADD00Du
 
 #define POLL_STEP_US          1000u
-#define POLL_TIMEOUT_US       1000000u
+#define POLL_TIMEOUT_US       5000000u
+
+static const uint32_t rvv_vadd_vi_src_expected[RVV_VADD_VI_VEC_LEN] = {
+	1u, 2u, 3u, 4u,
+};
+
+static const uint32_t rvv_vadd_vi_dst_expected[RVV_VADD_VI_VEC_LEN] = {
+	2u, 3u, 4u, 5u,
+};
 
 static inline void npu_write32(uint32_t offset, uint32_t value)
 {
@@ -59,24 +56,32 @@ static void coralnpu_release_reset(uint32_t entry)
 	k_busy_wait(10u);
 }
 
-static void coralnpu_load_fw(void)
+static void coralnpu_load_segments(void)
 {
-	for (size_t i = 0; i < CORALNPU_VADD_FW_WORDS; ++i) {
-		npu_write32(CORALNPU_ITCM_BASE + (uint32_t)(i * sizeof(uint32_t)),
-			    coralnpu_vadd_fw[i]);
+	for (size_t i = 0; i < RVV_VADD_VI_LOAD_SEGMENT_COUNT; ++i) {
+		const struct rvv_vadd_vi_load_segment *seg = &rvv_vadd_vi_segments[i];
+
+		for (size_t j = 0; j < seg->word_count; ++j) {
+			npu_write32(seg->paddr + (uint32_t)(j * sizeof(uint32_t)),
+				    seg->data[j]);
+		}
 	}
 }
 
-static uint32_t coralnpu_verify_fw_readback(void)
+static uint32_t coralnpu_verify_segment_readback(void)
 {
 	uint32_t mismatches = 0u;
 
-	for (size_t i = 0; i < CORALNPU_VADD_FW_WORDS; ++i) {
-		uint32_t got =
-			npu_read32(CORALNPU_ITCM_BASE + (uint32_t)(i * sizeof(uint32_t)));
+	for (size_t i = 0; i < RVV_VADD_VI_LOAD_SEGMENT_COUNT; ++i) {
+		const struct rvv_vadd_vi_load_segment *seg = &rvv_vadd_vi_segments[i];
 
-		if (got != coralnpu_vadd_fw[i]) {
-			++mismatches;
+		for (size_t j = 0; j < seg->word_count; ++j) {
+			uint32_t addr = seg->paddr + (uint32_t)(j * sizeof(uint32_t));
+			uint32_t got = npu_read32(addr);
+
+			if (got != seg->data[j]) {
+				++mismatches;
+			}
 		}
 	}
 
@@ -85,56 +90,98 @@ static uint32_t coralnpu_verify_fw_readback(void)
 
 static int coralnpu_wait_done(void)
 {
+	uint32_t last_progress = 0xffffffffu;
+	uint32_t last_done = 0xffffffffu;
+
 	for (uint32_t elapsed_us = 0u; elapsed_us < POLL_TIMEOUT_US;
 	     elapsed_us += POLL_STEP_US) {
 		uint32_t core_status = npu_read32(CORALNPU_CORE_STATUS);
-		uint32_t done = npu_read32(CORALNPU_DONE_ADDR);
+		uint32_t progress = npu_read32(RVV_VADD_VI_PROGRESS_ADDR);
+		uint32_t done = npu_read32(RVV_VADD_VI_DONE_ADDR);
+
+		if ((progress != last_progress) || (done != last_done)) {
+			printk("rvv_add: %6u us progress=0x%08x done=0x%08x core=0x%08x\n",
+			       elapsed_us, progress, done, core_status);
+			last_progress = progress;
+			last_done = done;
+		}
 
 		if ((core_status & CORALNPU_STATUS_FAULT) != 0u) {
-			printk("rvv_add: CORE FAULT core_status=0x%08x done=0x%08x\n",
-			       core_status, done);
+			printk("rvv_add: CORE FAULT core_status=0x%08x\n", core_status);
 			return -EIO;
 		}
 
-		if (done == CORALNPU_DONE_MAGIC) {
-			printk("rvv_add: done after %u us, core_status=0x%08x\n",
-			       elapsed_us, core_status);
+		if (done == RVV_VADD_VI_DONE_MAGIC) {
 			return 0;
 		}
 
 		k_busy_wait(POLL_STEP_US);
 	}
 
-	printk("rvv_add: timeout waiting for done magic, core_status=0x%08x done=0x%08x\n",
-	       npu_read32(CORALNPU_CORE_STATUS), npu_read32(CORALNPU_DONE_ADDR));
+	printk("rvv_add: timeout progress=0x%08x done=0x%08x core=0x%08x\n",
+	       npu_read32(RVV_VADD_VI_PROGRESS_ADDR), npu_read32(RVV_VADD_VI_DONE_ADDR),
+	       npu_read32(CORALNPU_CORE_STATUS));
 	return -ETIMEDOUT;
+}
+
+static bool coralnpu_check_vector(const char *name, uint32_t base,
+				  const uint32_t *expected)
+{
+	bool ok = true;
+
+	printk("rvv_add: %s:\n", name);
+	for (size_t i = 0; i < RVV_VADD_VI_VEC_LEN; ++i) {
+		uint32_t got = npu_read32(base + (uint32_t)(i * 4u));
+		uint32_t exp = expected[i];
+
+		if (got != exp) {
+			ok = false;
+		}
+
+		printk("rvv_add:   [%u] = 0x%08x expected=0x%08x %s\n",
+		       (unsigned int)i, got, exp, (got == exp) ? "OK" : "MISMATCH");
+	}
+
+	return ok;
 }
 
 int main(void)
 {
 	printk("OpenTitan Zephyr booted\n");
-	printk("rvv_add: load %u words from coralnpu_vadd_fw_data.h\n",
-	       (unsigned int)CORALNPU_VADD_FW_WORDS);
+	printk("rvv_add: fw=%s imem_words=%u dtcm_words=%u entry=0x%08x\n",
+	       rvv_vadd_vi_source_vmem,
+	       (unsigned int)RVV_VADD_VI_IMEM_WORDS,
+	       (unsigned int)RVV_VADD_VI_DTCM_WORDS,
+	       RVV_VADD_VI_ENTRY_POINT);
 
 	coralnpu_hold_reset();
-	npu_write32(CORALNPU_DTCM_BASE, 0u);
+	coralnpu_load_segments();
 
-	coralnpu_load_fw();
-
-	uint32_t mismatches = coralnpu_verify_fw_readback();
+	uint32_t mismatches = coralnpu_verify_segment_readback();
 	if (mismatches != 0u) {
-		printk("rvv_add: ITCM readback mismatches=%u\n", mismatches);
+		printk("rvv_add: load readback mismatches=%u\n", mismatches);
 		return -EIO;
 	}
 
-	printk("rvv_add: ITCM readback ok\n");
-	coralnpu_release_reset(0u);
+	printk("rvv_add: load readback ok\n");
+	coralnpu_release_reset(RVV_VADD_VI_ENTRY_POINT);
 
 	int ret = coralnpu_wait_done();
-	if (ret != 0) {
-		return ret;
+	bool src_ok = coralnpu_check_vector("src", RVV_VADD_VI_SRC_ADDR,
+					    rvv_vadd_vi_src_expected);
+	bool dst_ok = coralnpu_check_vector("dst", RVV_VADD_VI_DST_ADDR,
+					    rvv_vadd_vi_dst_expected);
+
+	if ((ret == 0) && src_ok && dst_ok) {
+		printk("rvv_add: VERDICT PASS (`vadd.vi` executed and results match)\n");
+		return 0;
 	}
 
-	printk("rvv_add: RVV instruction sequence executed successfully\n");
-	return 0;
+	if (ret == 0) {
+		printk("rvv_add: VERDICT PARTIAL (completed, but data mismatch)\n");
+		return -EIO;
+	}
+
+	printk("rvv_add: VERDICT FAIL (ret=%d)\n", ret);
+	return ret;
 }
