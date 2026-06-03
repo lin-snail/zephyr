@@ -316,15 +316,10 @@ static void coralnpu_dump_resolver(void)
     }
 }
 
-/* Load only IMEM (paddr < 0x100000) while NPU is held in reset.
+/* Load only IMEM (paddr < 0x100000).
  * DTCM must NOT be written while in reset -- see coralnpu_load_dtcm(). */
 static void coralnpu_load_firmware(void)
 {
-    npu_write32(CORALNPU_RESET_CTRL, 0x1u);
-    k_busy_wait(10u);
-    uint32_t rst_check = npu_read32(CORALNPU_RESET_CTRL);
-    printk("coralnpu kws: RESET_CTRL after assert = 0x%08x (expected 0x1)\n", rst_check);
-
     printk("coralnpu kws: loading IMEM segments, total file bytes=%u\n",
            (unsigned)NOEXT_NPU_LOAD_FILE_BYTES);
 
@@ -332,7 +327,7 @@ static void coralnpu_load_firmware(void)
         const struct noext_npu_load_segment *seg = &noext_npu_load_segments[i];
 
         if (seg->paddr >= 0x00100000u) {
-            printk("coralnpu kws: skip segment %u (DTCM, written before reset)\n",
+            printk("coralnpu kws: skip segment %u (DTCM, written before start)\n",
                    (unsigned)i);
             continue;
         }
@@ -345,10 +340,10 @@ static void coralnpu_load_firmware(void)
     }
 }
 
-/* Load DTCM segments (paddr >= 0x100000) BEFORE asserting reset. */
+/* Load DTCM segments (paddr >= 0x100000) before starting the core. */
 static void coralnpu_load_dtcm(void)
 {
-    printk("coralnpu kws: loading DTCM segments (before reset)\n");
+    printk("coralnpu kws: loading DTCM segments (before start)\n");
 
     for (uint32_t i = 0u; i < NOEXT_NPU_LOAD_SEGMENT_COUNT; ++i) {
         const struct noext_npu_load_segment *seg = &noext_npu_load_segments[i];
@@ -378,7 +373,6 @@ static void coralnpu_prepare_inference(void)
 
 static void coralnpu_start(void)
 {
-    npu_write32(CORALNPU_RESET_CTRL, 0x1u);  /* re-assert reset (align add_highmem) */
     npu_write32(CORALNPU_PC_START, NOEXT_NPU_ENTRY_POINT);
     k_busy_wait(10u);
     uint32_t pc_rb = npu_read32(CORALNPU_PC_START);
@@ -397,6 +391,7 @@ static int coralnpu_wait_done(void)
     int32_t status = INFERENCE_STATUS_BUSY;
     uint32_t last_accum = 0xffffffffu;
     uint32_t last_heartbeat_us = 0u;
+    uint32_t input_prepared = 0u;
 
     while (elapsed_us < POLL_TIMEOUT_US) {
         uint32_t cs;
@@ -417,6 +412,14 @@ static int coralnpu_wait_done(void)
         trdy = npu_read32(NOEXT_NPU_TOHOST_READY_ADDR);
         fh0 = npu_read32(NOEXT_NPU_FROMHOST_ADDR);
 
+        if (input_prepared == 0u &&
+            (accum == 0x3200u || accum == 0x4000u)) {
+            coralnpu_prepare_inference();
+            input_prepared = 1u;
+            npu_read_bytes(NOEXT_NPU_INFERENCE_STATUS_ADDR,
+                           &status, sizeof(status));
+        }
+
         if (accum != last_accum ||
             elapsed_us - last_heartbeat_us >= POLL_HEARTBEAT_US) {
             const char *name = coralnpu_progress_name(accum);
@@ -433,7 +436,7 @@ static int coralnpu_wait_done(void)
             last_heartbeat_us = elapsed_us;
         }
 
-        if (status == INFERENCE_STATUS_DONE) {
+        if (input_prepared != 0u && status == INFERENCE_STATUS_DONE) {
             printk("coralnpu kws: inference done after ~%u us\n", elapsed_us);
             return 0;
         }
@@ -443,7 +446,7 @@ static int coralnpu_wait_done(void)
             coralnpu_dump_resolver();
             return -100;
         }
-        if (status != INFERENCE_STATUS_BUSY) {
+        if (input_prepared != 0u && status != INFERENCE_STATUS_BUSY) {
             printk("coralnpu kws: firmware error status=%d\n", status);
             coralnpu_dump_resolver();
             return status;
@@ -524,7 +527,7 @@ int main(void)
     int ret;
 
     printk("coralnpu kws: simplified sample\n");
-    printk("coralnpu kws: patch = rvv-copy-x13 + htif-ack + resolver-dump\n");
+    printk("coralnpu kws: patch = delayed-input + no-post-dtcm-reset\n");
     printk("coralnpu kws: base = 0x%08x\n", CORALNPU_BASE_ADDR);
     printk("coralnpu kws: reset ctrl offset = 0x%08x\n", CORALNPU_RESET_CTRL);
     printk("coralnpu kws: pc_start offset   = 0x%08x\n", CORALNPU_PC_START);
@@ -533,14 +536,11 @@ int main(void)
     printk("coralnpu kws: output addr       = 0x%08x\n",
            NOEXT_NPU_INFERENCE_OUTPUT_ADDR);
 
-    /* Write DTCM and input BEFORE asserting reset (DTCM writes hang in reset) */
+    /* Write DTCM before starting the core.  Input is written after op registration,
+     * because its buffer overlaps the initialized DTCM image. */
     coralnpu_load_dtcm();
-    coralnpu_prepare_inference();
 
-    /* --- Diagnostic: verify DTCM before NPU start ---
-     * input[0..7] should be non-zero (0xece1e9eb ... for sample 0).
-     * status must be -1.  output must be 0.
-     * If input is 0 here the prepare_inference write failed. */
+    /* --- Diagnostic: verify DTCM before NPU start --- */
     {
         uint32_t pre_inp0 = npu_read32(NOEXT_NPU_INFERENCE_INPUT_ADDR);
         uint32_t pre_inp1 = npu_read32(NOEXT_NPU_INFERENCE_INPUT_ADDR + 4u);
@@ -548,13 +548,13 @@ int main(void)
         npu_read_bytes(NOEXT_NPU_INFERENCE_STATUS_ADDR, &pre_status,
                        sizeof(pre_status));
         uint32_t pre_out = npu_read32(NOEXT_NPU_INFERENCE_OUTPUT_ADDR);
-        printk("pre-start: input[0..7]=0x%08x 0x%08x (expect non-zero)\n",
+        printk("pre-start: input area[0..7]=0x%08x 0x%08x (DTCM image)\n",
                pre_inp0, pre_inp1);
-        printk("pre-start: status=%d (expect -1)\n", pre_status);
-        printk("pre-start: output=0x%08x (expect 0x0)\n", pre_out);
+        printk("pre-start: status=%d\n", pre_status);
+        printk("pre-start: output area=0x%08x (DTCM image)\n", pre_out);
     }
 
-    /* Load IMEM while in reset, then release */
+    /* Load IMEM and release.  Do not assert reset after DTCM has been written. */
     coralnpu_load_firmware();
     coralnpu_start();
     {
