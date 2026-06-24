@@ -1,0 +1,10 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * UART baud rate override for pp_fifo_test.
+ * FPGA target: 230400 baud @ 6MHz peripheral clock.
+ */
+
+&uart0 {
+    current-speed = <230400>;
+};
