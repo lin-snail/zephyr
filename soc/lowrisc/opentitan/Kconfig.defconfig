@@ -15,6 +15,12 @@ config 2ND_LVL_ISR_TBL_OFFSET
 config 2ND_LVL_INTR_00_OFFSET
 	default 11
 
+# PLIC provides 182 (0xb6) external interrupt sources per riscv,ndev in DT.
+# Default is 0 which makes the PLIC driver reject every claimed IRQ as
+# spurious (nr_irqs = MIN(riscv_ndev, MAX_IRQ_PER_AGGREGATOR) == 0).
+config MAX_IRQ_PER_AGGREGATOR
+	default 182
+
 config NUM_IRQS
 	default 256
 

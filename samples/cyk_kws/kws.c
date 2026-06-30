@@ -395,41 +395,37 @@ static void coralnpu_prepare_inference(void)
      *         in the RX FIFO (each 32-bit RX word = 4 x int8). Every time the
      *         RX FIFO is full, move those words into the NPU DTCM input buffer
      *         (NOEXT_NPU_INFERENCE_INPUT_ADDR) until the model input is full. */
-    const uint32_t dtcm_words =
+    const uint32_t dtcm_capacity =
         NOEXT_NPU_INFERENCE_INPUT_SIZE / (uint32_t)sizeof(uint32_t);  /* 3999 */
     uint32_t written = 0u;
     uint32_t injected = 0u;
     uint32_t drains = 0u;
 
-    printk("coralnpu kws: feeding PDM audio-frontend -> DTCM input (%u words)\n",
-           dtcm_words);
 
-
-           //dtcm_words = 15996/4 =3999
-    while (written < dtcm_words) {
+    /* ---- Phase 1: cycle PCM into audio frontend, drain RX FIFO as
+     *              it fills, until DTCM input buffer is full. ---- */
+    while (written < dtcm_capacity-31u && injected < KWS_PCM_LENGTH) {
         uint32_t status = sys_read32(pdm_base + PDM_STATUS_OFFSET);
 
-        if (injected >= KWS_PCM_LENGTH) {
-            injected = 0u;
-        }
-        /* Inject one 16-bit sample if the audio-frontend PCM FIFO is not
-         * full -- same logic as samples/cpu_pdm/pdm_inject_test.c.  When
-         * AF_FIFO_FULL=1 we skip injection this round and let the frontend
-         * catch up.  The injection and RX-FIFO drain interleave naturally
-         * because each outer iteration does at most one injection before
-         * checking the RX FIFO again. */
-        if ((status & PDM_STATUS_AF_FIFO_FULL) == 0u) {
-            sys_write32((uint32_t)(uint16_t)kws_pcm[injected],
-                        pdm_base + PDM_INJ_DATA_OFFSET);
-            ++injected;
-            if (injected >= KWS_PCM_LENGTH) {
-                injected = 0u;
-            }
+
+        /* Skip injection if the audio-frontend PCM FIFO is full -- let the
+         * frontend catch up (same pattern as pdm_inject_test.c reference). */
+        if (status & PDM_STATUS_AF_FIFO_FULL) {
+            continue;
         }
 
-        /* RX FIFO full: drain its int8 feature words into the DTCM input. */
+        /* Write one 16-bit sample. Each write generates the qe strobe that
+         * marks a new valid sample at the branch point (no FIFO, no
+         * backpressure). */
+        sys_write32((uint32_t)(uint16_t)kws_pcm[injected],
+                    pdm_base + PDM_INJ_DATA_OFFSET);
+        ++injected;
+
+        /* STATUS.FIFO_FULL is a live mirror of u_rx_fifo.full_o -- it is
+         * NOT sticky and NOT writable: the only way to clear it is to pop
+         * words out of the RX FIFO via RDATA until the water level drops. */
         if (sys_read32(pdm_base + PDM_STATUS_OFFSET) & PDM_STATUS_FIFO_FULL) {
-            while (pdm_rx_fifo_level(pdm_base) != 0u && written < dtcm_words) {
+            while (pdm_rx_fifo_level(pdm_base) != 0u) {
                 uint32_t word = sys_read32(pdm_base + PDM_RDATA_OFFSET);
                 npu_write32(NOEXT_NPU_INFERENCE_INPUT_ADDR + written * 4u, word);
                 ++written;
@@ -437,9 +433,24 @@ static void coralnpu_prepare_inference(void)
             ++drains;
             if ((drains % 16u) == 0u) {
                 printk("coralnpu kws: rx->dtcm drains=%u written=%u/%u\n",
-                       drains, written, dtcm_words);
+                       drains, written, dtcm_capacity);
             }
         }
+    }
+
+    /* ---- Phase 2: pipeline flush ï¿?? all PCM injected, drain residual ---- */
+    printk("coralnpu kws: all %u PCM samples injected, flushing pipeline\n",
+           (unsigned)KWS_PCM_LENGTH);
+    {
+        uint32_t flush_words = 0u;
+        while (pdm_rx_fifo_level(pdm_base) != 0u) {
+            uint32_t word = sys_read32(pdm_base + PDM_RDATA_OFFSET);
+            npu_write32(NOEXT_NPU_INFERENCE_INPUT_ADDR + written * 4u, word);
+            ++written;
+            ++flush_words;
+        }
+        printk("coralnpu kws: pipeline flush drained %u residual words\n",
+               flush_words);
     }
 
     /* ---- 3. Arm inference: DTCM input is populated, release the NPU core. */
@@ -572,7 +583,6 @@ static int coralnpu_read_prediction(void)
         }
     }
     printk("\n");
-
     printk("coralnpu kws: predicted label index = %d\n", pred);
     return 0;
 }
@@ -629,7 +639,5 @@ int main(void)
         printk("coralnpu kws: FAIL ret=%d\n", ret);
         return ret;
     }
-
-    printk("coralnpu kws: PASS\n");
     return 0;
 }

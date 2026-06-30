@@ -19,13 +19,13 @@ static const uint32_t noext_npu_entry_point = 0x00000000u;
 #define NOEXT_NPU_INFERENCE_INPUT_SIZE 15996u
 static const uint32_t noext_npu_inference_input_addr = 0x001cfc40u;
 static const uint32_t noext_npu_inference_input_size = 15996u;
-#define NOEXT_NPU_INFERENCE_OUTPUT_ADDR 0x001cfb70u
+#define NOEXT_NPU_INFERENCE_OUTPUT_ADDR 0x0010fb60u
 #define NOEXT_NPU_INFERENCE_OUTPUT_SIZE 2u
-static const uint32_t noext_npu_inference_output_addr = 0x001cfb70u;
+static const uint32_t noext_npu_inference_output_addr = 0x0010fb60u;
 static const uint32_t noext_npu_inference_output_size = 2u;
-#define NOEXT_NPU_INFERENCE_STATUS_ADDR 0x001000d8u
+#define NOEXT_NPU_INFERENCE_STATUS_ADDR 0x001000dcu
 #define NOEXT_NPU_INFERENCE_STATUS_SIZE 4u
-static const uint32_t noext_npu_inference_status_addr = 0x001000d8u;
+static const uint32_t noext_npu_inference_status_addr = 0x001000dcu;
 static const uint32_t noext_npu_inference_status_size = 4u;
 #define NOEXT_NPU_TOHOST_ADDR 0x00100000u
 #define NOEXT_NPU_TOHOST_SIZE 8u

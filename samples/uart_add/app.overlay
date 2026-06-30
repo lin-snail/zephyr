@@ -1,0 +1,4 @@
+/* Override UART0 baud rate to 230400 */
+&uart0 {
+current-speed = <230400>;
+};

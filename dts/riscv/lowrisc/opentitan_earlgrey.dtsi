@@ -84,6 +84,8 @@
 		uart0: serial@40000000 {
 			reg = <0x40000000 0x1000>;
 			compatible = "lowrisc,opentitan-uart";
+			interrupt-parent = <&plic>;
+			interrupts = <1 1>;
 			status = "disabled";
 		};
 
