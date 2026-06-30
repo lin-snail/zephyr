@@ -8,8 +8,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "kws_test_vectors.h"
+
 #include "noext_npu_firmware_manifest_11.h"
+#include "pdm_inject_test.h"
 
 
 #define CORALNPU_BASE_ADDR   0x42000000u
@@ -31,43 +32,6 @@
 #define NPU_RESOLVER_REG_COUNT   5u
 #define KWS_TEST_SAMPLE_INDEX    0u
 #define KWS_LABEL_NAME_LEN       5u
-
-static const uint8_t *kws_test_vectors_bytes(void)
-{
-    return (const uint8_t *)kws_test_vectors_words;
-}
-
-static const uint8_t *kws_test_input(void)
-{
-    return &kws_test_vectors_bytes()[INPUTS_OFFSET +
-                                     KWS_TEST_SAMPLE_INDEX * NOEXT_NPU_INFERENCE_INPUT_SIZE];
-}
-
-static int32_t kws_test_read_i32(uint32_t offset)
-{
-    const uint8_t *bytes = &kws_test_vectors_bytes()[offset];
-
-    return (int32_t)(((uint32_t)bytes[0] << 0u) |
-                     ((uint32_t)bytes[1] << 8u) |
-                     ((uint32_t)bytes[2] << 16u) |
-                     ((uint32_t)bytes[3] << 24u));
-}
-
-static int32_t kws_test_expected_pred(void)
-{
-    return kws_test_read_i32(BASELINE_PREDS_OFFSET +
-                             KWS_TEST_SAMPLE_INDEX * sizeof(int32_t));
-}
-
-static void kws_test_label_name(int pred, char label[KWS_LABEL_NAME_LEN + 1u])
-{
-    const uint32_t offset = LABEL_NAMES_OFFSET + (uint32_t)pred * KWS_LABEL_NAME_LEN;
-
-    for (uint32_t i = 0u; i < KWS_LABEL_NAME_LEN; ++i) {
-        label[i] = (char)kws_test_vectors_bytes()[offset + i];
-    }
-    label[KWS_LABEL_NAME_LEN] = '\0';
-}
 
 static inline void npu_write32(uint32_t offset, uint32_t value)
 {
@@ -360,15 +324,128 @@ static void coralnpu_load_dtcm(void)
     }
 }
 
+// ===========================================================================
+// PDM audio-frontend registers (ported from samples/cpu_pdm/pdm_inject_test.c)
+// ===========================================================================
+#define TOP_EARLGREY_PDM_BASE_ADDR  0x400F0000u
+
+enum {
+  PDM_INTR_STATE_OFFSET  = 0x00,
+  PDM_INTR_ENABLE_OFFSET = 0x04,
+  PDM_CTRL_OFFSET        = 0x10,
+  PDM_CFG_OFFSET         = 0x14,
+  PDM_FIFO_CTRL_OFFSET   = 0x18,
+  PDM_STATUS_OFFSET      = 0x1c,
+  PDM_RDATA_OFFSET       = 0x20,
+  PDM_TEST_MODE_OFFSET   = 0x34,
+  PDM_INJ_DATA_OFFSET    = 0x38,
+};
+
+enum {
+  PDM_CTRL_EN            = 1u << 0,
+  PDM_CTRL_CLR_FIFO      = 1u << 1,
+  PDM_CTRL_CH_SEL_STEREO = 2u << 2,
+  PDM_CTRL_OSR_64        = 0u << 4,
+  PDM_CTRL_PP_EN         = 1u << 8,
+  PDM_CTRL_FIFO0_CLR     = 1u << 9,
+  PDM_CTRL_FIFO1_CLR     = 1u << 10,
+};
+
+enum {
+  PDM_TEST_MODE_EN = 1u << 0,
+};
+
+enum {
+  PDM_STATUS_ACTIVE       = 1u << 0,
+  PDM_STATUS_FIFO_EMPTY   = 1u << 1,
+  PDM_STATUS_FIFO_FULL    = 1u << 2,
+  PDM_STATUS_FIFO_LVL_S   = 4,
+  PDM_STATUS_FIFO_LVL_M   = 0x1FF,
+  PDM_STATUS_AF_FIFO_FULL = 1u << 25,
+};
+
+static inline uint32_t pdm_rx_fifo_level(uint32_t pdm_base)
+{
+    uint32_t s = sys_read32(pdm_base + PDM_STATUS_OFFSET);
+    return (s >> PDM_STATUS_FIFO_LVL_S) & PDM_STATUS_FIFO_LVL_M;
+}
+
 static void coralnpu_prepare_inference(void)
 {
     int32_t busy = INFERENCE_STATUS_BUSY;
+    uint32_t pdm_base = TOP_EARLGREY_PDM_BASE_ADDR;
 
-    npu_write_bytes(NOEXT_NPU_INFERENCE_INPUT_ADDR,
-                    kws_test_input(),
-                    NOEXT_NPU_INFERENCE_INPUT_SIZE);
+    /* ---- 1. Configure PDM (full preliminary setup ported from
+     *         samples/cpu_pdm/pdm_inject_test.c). TEST_MODE selects INJ_DATA
+     *         as the LEFT-channel source; CTRL.EN+PP_EN clock the audio
+     *         frontend and the ping-pong packer. */
+    sys_write32((7u) | (16u << 8) | (16u << 13), pdm_base + PDM_CFG_OFFSET);
+    sys_write32((4u) | (4u << 8), pdm_base + PDM_FIFO_CTRL_OFFSET);
+    sys_write32(PDM_CTRL_CLR_FIFO | PDM_CTRL_FIFO0_CLR | PDM_CTRL_FIFO1_CLR,
+                pdm_base + PDM_CTRL_OFFSET);
+    sys_write32(0xFFFFFFFFu, pdm_base + PDM_INTR_STATE_OFFSET);
+    sys_write32(0u, pdm_base + PDM_INTR_ENABLE_OFFSET);
+    sys_write32(PDM_TEST_MODE_EN, pdm_base + PDM_TEST_MODE_OFFSET);
+    sys_write32(PDM_CTRL_EN | PDM_CTRL_CH_SEL_STEREO | PDM_CTRL_OSR_64 |
+                PDM_CTRL_PP_EN, pdm_base + PDM_CTRL_OFFSET);
+    k_busy_wait(100);
+
+    /* ---- 2. Run the audio frontend on the injected PCM. The frontend turns
+     *         the 16-bit PCM samples into packed int8 log-magnitude features
+     *         in the RX FIFO (each 32-bit RX word = 4 x int8). Every time the
+     *         RX FIFO is full, move those words into the NPU DTCM input buffer
+     *         (NOEXT_NPU_INFERENCE_INPUT_ADDR) until the model input is full. */
+    const uint32_t dtcm_words =
+        NOEXT_NPU_INFERENCE_INPUT_SIZE / (uint32_t)sizeof(uint32_t);  /* 3999 */
+    uint32_t written = 0u;
+    uint32_t injected = 0u;
+    uint32_t drains = 0u;
+
+    printk("coralnpu kws: feeding PDM audio-frontend -> DTCM input (%u words)\n",
+           dtcm_words);
+
+
+           //dtcm_words = 15996/4 =3999
+    while (written < dtcm_words) {
+        uint32_t status = sys_read32(pdm_base + PDM_STATUS_OFFSET);
+
+        if (injected >= KWS_PCM_LENGTH) {
+            injected = 0u;
+        }
+        /* Inject one 16-bit sample if the audio-frontend PCM FIFO is not
+         * full -- same logic as samples/cpu_pdm/pdm_inject_test.c.  When
+         * AF_FIFO_FULL=1 we skip injection this round and let the frontend
+         * catch up.  The injection and RX-FIFO drain interleave naturally
+         * because each outer iteration does at most one injection before
+         * checking the RX FIFO again. */
+        if ((status & PDM_STATUS_AF_FIFO_FULL) == 0u) {
+            sys_write32((uint32_t)(uint16_t)kws_pcm[injected],
+                        pdm_base + PDM_INJ_DATA_OFFSET);
+            ++injected;
+            if (injected >= KWS_PCM_LENGTH) {
+                injected = 0u;
+            }
+        }
+
+        /* RX FIFO full: drain its int8 feature words into the DTCM input. */
+        if (sys_read32(pdm_base + PDM_STATUS_OFFSET) & PDM_STATUS_FIFO_FULL) {
+            while (pdm_rx_fifo_level(pdm_base) != 0u && written < dtcm_words) {
+                uint32_t word = sys_read32(pdm_base + PDM_RDATA_OFFSET);
+                npu_write32(NOEXT_NPU_INFERENCE_INPUT_ADDR + written * 4u, word);
+                ++written;
+            }
+            ++drains;
+            if ((drains % 16u) == 0u) {
+                printk("coralnpu kws: rx->dtcm drains=%u written=%u/%u\n",
+                       drains, written, dtcm_words);
+            }
+        }
+    }
+
+    /* ---- 3. Arm inference: DTCM input is populated, release the NPU core. */
     npu_write_bytes(NOEXT_NPU_INFERENCE_STATUS_ADDR, &busy, sizeof(busy));
-    printk("coralnpu kws: input data written, waiting for core to be ready\n");
+    printk("coralnpu kws: DTCM input filled (%u words, %u drains), inference armed\n",
+           written, drains);
 }
 
 static void coralnpu_start(void)
@@ -464,15 +541,8 @@ static int coralnpu_wait_done(void)
 static int coralnpu_read_prediction(void)
 {
     int8_t output[NOEXT_NPU_INFERENCE_OUTPUT_SIZE];
-    int32_t expected_pred = kws_test_expected_pred();
-    char pred_label[KWS_LABEL_NAME_LEN + 1u];
-    char expected_label[KWS_LABEL_NAME_LEN + 1u];
     int pred = 0;
 
-    /* --- Diagnostic: scan DTCM 0x00100000..0x001000ff after inference.
-     * Non-zero entries reveal where NPU actually wrote output.
-     * Confirms STATUS (0x001000f8) and ACCUM (0x001000f4) values.
-     * If input[0..7] (0x001000100) is zero: NPU startup zeroed the input. */
     printk("post-infer DTCM scan [0x00100000..0x001000ff]:\n");
     for (uint32_t _a = 0x00100000u; _a < 0x00100100u; _a += 4u) {
         uint32_t _v = npu_read32(_a);
@@ -503,22 +573,7 @@ static int coralnpu_read_prediction(void)
     }
     printk("\n");
 
-    kws_test_label_name(pred, pred_label);
-    if (expected_pred >= 0 &&
-        expected_pred < (int32_t)(LABEL_NAMES_SIZE / KWS_LABEL_NAME_LEN)) {
-        kws_test_label_name((int)expected_pred, expected_label);
-    } else {
-        expected_label[0] = '\0';
-    }
-
-    printk("coralnpu kws: predicted %d (%s), expected %d (%s)\n",
-           pred, pred_label, expected_pred, expected_label);
-
-    if (pred != expected_pred) {
-        printk("coralnpu kws: prediction mismatch\n");
-        return -1;
-    }
-
+    printk("coralnpu kws: predicted label index = %d\n", pred);
     return 0;
 }
 
