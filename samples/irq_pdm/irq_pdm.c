@@ -62,6 +62,13 @@
 #define PCM_DC_TRACK_SHIFT                 8u
 #define PCM_GAIN_SHIFT                     6u
 
+/* UART line rate must exceed PCM payload rate:
+ * 7812.5 samples/s * 2 bytes = 15625 bytes/s.
+ * 230400-8N1 provides about 23040 bytes/s, so a small ring absorbs burstiness.
+ */
+#define UART_TX_RING_SIZE                  4096u
+#define UART_TX_RING_MASK                  (UART_TX_RING_SIZE - 1u)
+
 /* ========================================================================
  * Pinmux layout (raw MMIO, identical to pdm_fifo_dump sample).
  * ======================================================================== */
@@ -151,9 +158,65 @@ static inline uint32_t mmio_read32(uint32_t base, uint32_t off)
 static const struct device *const uart_dev =
     DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
 
+static uint8_t uart_tx_ring[UART_TX_RING_SIZE];
+static uint32_t uart_tx_head;
+static uint32_t uart_tx_tail;
+
+static void uart_tx_irq_handler(const struct device *dev, void *user_data)
+{
+    ARG_UNUSED(user_data);
+
+    if (!uart_irq_update(dev) || !uart_irq_tx_ready(dev)) {
+        return;
+    }
+
+    for (;;) {
+        unsigned int key = irq_lock();
+        bool empty = (uart_tx_head == uart_tx_tail);
+        uint8_t byte = uart_tx_ring[uart_tx_tail & UART_TX_RING_MASK];
+        irq_unlock(key);
+
+        if (empty) {
+            uart_irq_tx_disable(dev);
+            return;
+        }
+
+        if (uart_fifo_fill(dev, &byte, 1) != 1) {
+            return;
+        }
+
+        key = irq_lock();
+        uart_tx_tail++;
+        irq_unlock(key);
+    }
+}
+
+static void uart_tx_init(void)
+{
+    uart_irq_callback_user_data_set(uart_dev, uart_tx_irq_handler, NULL);
+    uart_irq_tx_disable(uart_dev);
+}
+
 static inline void uart_tx_u8(uint8_t byte)
 {
-    uart_poll_out(uart_dev, byte);
+    for (;;) {
+        unsigned int key = irq_lock();
+
+        if ((uart_tx_head - uart_tx_tail) < UART_TX_RING_SIZE) {
+            bool was_empty = (uart_tx_head == uart_tx_tail);
+
+            uart_tx_ring[uart_tx_head & UART_TX_RING_MASK] = byte;
+            uart_tx_head++;
+            if (was_empty) {
+                uart_irq_tx_enable(uart_dev);
+            }
+            irq_unlock(key);
+            return;
+        }
+
+        irq_unlock(key);
+        k_yield();
+    }
 }
 
 static int16_t pcm_condition_sample(uint16_t raw)
@@ -319,6 +382,7 @@ int main(void)
     uint32_t pdm = TOP_EARLGREY_PDM_BASE_ADDR;
 
     __ASSERT(device_is_ready(uart_dev), "UART console device not ready");
+    uart_tx_init();
     k_event_init(&pp_fifo_full_event);
 
     /* ---- 1. Pinmux ---- */
@@ -348,6 +412,7 @@ int main(void)
     uint32_t ctrl = mmio_read32(pdm, PDM_CTRL_OFFSET);
     __ASSERT(ctrl & PDM_CTRL_EN, "CTRL.EN not set (0x%08x)\n", ctrl);
     __ASSERT(ctrl & PDM_CTRL_PP_EN, "CTRL.PP_EN not set (0x%08x)\n", ctrl);
+    ARG_UNUSED(ctrl);
 
     /* Let the CIC pipeline settle, then discard startup detritus. */
     k_busy_wait(500);
@@ -361,6 +426,7 @@ int main(void)
 
     uint32_t status = mmio_read32(pdm, PDM_STATUS_OFFSET);
     __ASSERT(status & PDM_STATUS_ACTIVE, "PDM not active (0x%08x)\n", status);
+    ARG_UNUSED(status);
 
     /* ---- 4. Continuous capture loop ----
      * Each iteration blocks on the pp_fifoX_full interrupt (via
