@@ -18,7 +18,8 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/sys_io.h>
 
-#include "coralnpu_kws_fw_data.h"
+#include "kws_firmware_manifest.h"
+#include "0a2b400e_nohash_0.h"  /* kws_pcm[KWS_PCM_LENGTH] */
 
 /* ============================================================
  * NPU 地址定义
@@ -27,7 +28,6 @@
  *   - hw/top_earlgrey/sw/autogen/top_earlgrey_memory.h (line 874)
  *   - hw/ip/coralnpu/rtl/coralnpu_autoboot_axi.sv (CsrBaseAddr = 0x200000)
  *   - hw/ip/coralnpu/rtl/coralnpu_tlul_to_axi.sv (ITCM/DTCM/CoreCSR map)
- *   - sw/device/tests/coralnpu_itcm_load_test.c ("Do not use 0x18000")
  *
  * 地址映射 (NPU 内部 22-bit AXI 地址):
  *   0x000000-0x0FFFFF  ITCM (1 MiB)
@@ -41,15 +41,17 @@
 #define CORALNPU_PC_START               0x00200004u
 #define CORALNPU_CORE_STATUS            0x00200008u
 
-/* DTCM 偏移 (NPU 内部地址 0x100000-0x1FFFFF) */
-#define CORALNPU_DTCM_BASE              0x00100000u
+/* KWS 固件 DTCM 符号地址 (来自 kws_firmware_manifest.h) */
+#define CORALNPU_INFERENCE_STATUS       NOEXT_NPU_INFERENCE_STATUS_ADDR
+#define CORALNPU_INFERENCE_MODE         NOEXT_NPU_INFERENCE_MODE_ADDR
+#define CORALNPU_INFERENCE_OUTPUT       NOEXT_NPU_INFERENCE_OUTPUT_ADDR
+#define CORALNPU_INFERENCE_COMMAND      NOEXT_NPU_INFERENCE_COMMAND_ADDR
+#define CORALNPU_PCM_INPUT              NOEXT_NPU_INFERENCE_INPUT_ADDR
 
-/* KWS 固件符号在 DTCM 中的偏移 (来自 npu_addresses.h) */
-#define CORALNPU_INFERENCE_STATUS       (CORALNPU_DTCM_BASE + 0x00F0)
-#define CORALNPU_INFERENCE_MODE         (CORALNPU_DTCM_BASE + 0x00F4)
-#define CORALNPU_INFERENCE_OUTPUT       (CORALNPU_DTCM_BASE + 0x0100)
-#define CORALNPU_INFERENCE_COMMAND      (CORALNPU_DTCM_BASE + 0x0104)
-#define CORALNPU_PCM_INPUT              (CORALNPU_DTCM_BASE + 0x0110)
+/* Benchmark 计时变量地址 */
+#define CORALNPU_PREPROC_CYCLES         NOEXT_NPU_PREPROC_CYCLES_ADDR
+#define CORALNPU_CLASSIFY_CYCLES        NOEXT_NPU_CLASSIFY_CYCLES_ADDR
+#define CORALNPU_TOTAL_CYCLES           NOEXT_NPU_TOTAL_CYCLES_ADDR
 
 /* 分类标签 */
 #define NUM_CATEGORIES 4
@@ -74,16 +76,34 @@ static uint32_t npu_read32(uint32_t offset)
 	return sys_read32(CORALNPU_BASE_ADDR + offset);
 }
 
-static void npu_write_words(uint32_t offset, const uint32_t *data, size_t count)
+static void npu_write_bytes(uint32_t offset, const void *src, size_t size)
 {
-	for (size_t i = 0; i < count; ++i) {
-		sys_write32(data[i], CORALNPU_BASE_ADDR + offset +
-				      (uint32_t)(i * sizeof(uint32_t)));
+	const uint8_t *bytes = (const uint8_t *)src;
+	size_t word_count = size / sizeof(uint32_t);
+
+	for (size_t i = 0; i < word_count; ++i) {
+		uint32_t value =
+			((uint32_t)bytes[i * 4u + 0u] << 0u) |
+			((uint32_t)bytes[i * 4u + 1u] << 8u) |
+			((uint32_t)bytes[i * 4u + 2u] << 16u) |
+			((uint32_t)bytes[i * 4u + 3u] << 24u);
+		sys_write32(value, CORALNPU_BASE_ADDR + offset +
+				  (uint32_t)(i * sizeof(uint32_t)));
+	}
+
+	/* 尾部字节 */
+	size_t tail = word_count * sizeof(uint32_t);
+	for (size_t i = tail; i < size; ++i) {
+		uint32_t aligned_off = (offset + (uint32_t)i) & ~0x3u;
+		uint32_t shift = ((offset + (uint32_t)i) & 0x3u) * 8u;
+		uint32_t word = sys_read32(CORALNPU_BASE_ADDR + aligned_off);
+		word = (word & ~(0xffu << shift)) | ((uint32_t)bytes[i] << shift);
+		sys_write32(word, CORALNPU_BASE_ADDR + aligned_off);
 	}
 }
 
 /* ============================================================
- * NPU 固件加载
+ * NPU 固件加载 (segment-based, 参考 cyk_kws)
  * ============================================================ */
 static int npu_load_firmware(void)
 {
@@ -94,31 +114,80 @@ static int npu_load_firmware(void)
 	npu_write32(CORALNPU_RESET_CTRL, 0x1u);
 	k_busy_wait(10);
 
-	/* Step 2: 加载 ITCM (代码 + 模型权重 + 测试音频) */
-	printk("  2. Loading ITCM: %u words (%u KB)...\n",
-	       (unsigned int)CORALNPU_KWS_ITCM_WORDS,
-	       (unsigned int)(CORALNPU_KWS_ITCM_WORDS * 4 / 1024));
+	/* Step 2: 加载 ITCM segments (paddr < 0x100000) */
+	printk("  2. Loading ITCM segments...\n");
+	for (uint32_t i = 0u; i < NOEXT_NPU_LOAD_SEGMENT_COUNT; ++i) {
+		const struct noext_npu_load_segment *seg =
+			&noext_npu_load_segments[i];
+		if (seg->paddr >= 0x00100000u) {
+			continue;
+		}
+		printk("     ITCM seg[%u] paddr=0x%08x filesz=%u\n",
+		       (unsigned)i, seg->paddr, seg->filesz);
+		uint32_t t0 = k_cycle_get_32();
+		npu_write_bytes(seg->paddr, seg->data, seg->filesz);
+		uint32_t t1 = k_cycle_get_32();
+		printk("     loaded in %u cycles\n", t1 - t0);
+	}
 
-	uint32_t t0 = k_cycle_get_32();
-	npu_write_words(0x000000, coralnpu_kws_itcm, CORALNPU_KWS_ITCM_WORDS);
-	uint32_t t1 = k_cycle_get_32();
-	printk("     ITCM loaded in %u cycles\n", t1 - t0);
+	/* Step 3: 加载 DTCM segments (paddr >= 0x100000) */
+	printk("  3. Loading DTCM segments...\n");
+	for (uint32_t i = 0u; i < NOEXT_NPU_LOAD_SEGMENT_COUNT; ++i) {
+		const struct noext_npu_load_segment *seg =
+			&noext_npu_load_segments[i];
+		if (seg->paddr < 0x00100000u) {
+			continue;
+		}
+		printk("     DTCM seg[%u] paddr=0x%08x filesz=%u memsz=%u\n",
+		       (unsigned)i, seg->paddr, seg->filesz, seg->memsz);
+		uint32_t t0 = k_cycle_get_32();
+		npu_write_bytes(seg->paddr, seg->data, seg->filesz);
+		/* BSS 部分清零 */
+		if (seg->memsz > seg->filesz) {
+			uint32_t bss_start = seg->paddr + seg->filesz;
+			uint32_t bss_size = seg->memsz - seg->filesz;
+			for (uint32_t j = 0; j < bss_size; j += 4) {
+				sys_write32(0, CORALNPU_BASE_ADDR + bss_start + j);
+			}
+		}
+		uint32_t t1 = k_cycle_get_32();
+		printk("     loaded in %u cycles\n", t1 - t0);
+	}
 
-	/* Step 3: 加载 DTCM .data (全局变量初始值) */
-	printk("  3. Loading DTCM .data: %u words (%u KB) at offset 0x100000...\n",
-	       (unsigned int)CORALNPU_KWS_DTCM_DATA_WORDS,
-	       (unsigned int)(CORALNPU_KWS_DTCM_DATA_WORDS * 4 / 1024));
+	/* Step 4: 设置 inference_mode = 2 (外部 PCM 模式) */
+	printk("  4. Set inference_mode = 2 (external PCM)\n");
+	npu_write32(CORALNPU_INFERENCE_MODE, 2u);
 
-	npu_write_words(CORALNPU_DTCM_BASE, coralnpu_kws_dtcm,
-			CORALNPU_KWS_DTCM_DATA_WORDS);
-	printk("     DTCM loaded\n");
+	/* Step 5: 写入外部 PCM 音频到 pcm_input */
+	{
+		const uint32_t kPcmNeeded = 15840u; /* 480 + 48×320 */
+		uint32_t pcm_count = (KWS_PCM_LENGTH < kPcmNeeded)
+		                     ? KWS_PCM_LENGTH : kPcmNeeded;
+		printk("  5. Writing PCM: %u samples (%u bytes)\n",
+		       (unsigned)pcm_count, (unsigned)(pcm_count * 2));
+		uint32_t t0 = k_cycle_get_32();
+		uint32_t pcm_word_count = (pcm_count + 1) / 2;
+		const uint16_t *pcm = (const uint16_t *)kws_pcm;
+		for (uint32_t i = 0; i < pcm_word_count; i++) {
+			uint32_t lo = (uint32_t)pcm[i * 2];
+			uint32_t hi = (i * 2 + 1 < pcm_count)
+			              ? (uint32_t)pcm[i * 2 + 1] : 0;
+			npu_write32(CORALNPU_PCM_INPUT + i * 4, lo | (hi << 16));
+		}
+		uint32_t t1 = k_cycle_get_32();
+		printk("     PCM inject: %u cycles (%u ms @ 24MHz)\n",
+		       t1 - t0, (t1 - t0) / 24000u);
+	}
 
-	/* Step 4: 设置 PC_START = 0 (ITCM 起始) */
-	printk("  4. Set PC_START = 0x0\n");
-	npu_write32(CORALNPU_PC_START, 0x00000000u);
+	/* Step 6: 设置 inference_status = -1 */
+	npu_write32(CORALNPU_INFERENCE_STATUS, 0xFFFFFFFFu);
 
-	/* Step 5: 释放复位 */
-	printk("  5. Release reset\n");
+	/* Step 7: 设置 PC_START = 0 (ITCM 起始) */
+	printk("  6. Set PC_START = 0x%08x\n", NOEXT_NPU_ENTRY_POINT);
+	npu_write32(CORALNPU_PC_START, NOEXT_NPU_ENTRY_POINT);
+
+	/* Step 8: 释放复位 */
+	printk("  7. Release reset\n");
 	npu_write32(CORALNPU_RESET_CTRL, 0x0u);
 
 	printk("  NPU started!\n");
@@ -159,16 +228,35 @@ static void npu_print_result(void)
 }
 
 /* ============================================================
+ * Benchmark 计时读取
+ * ============================================================ */
+static void npu_print_benchmark(void)
+{
+	uint32_t preproc_c = npu_read32(CORALNPU_PREPROC_CYCLES);
+	uint32_t classify_c = npu_read32(CORALNPU_CLASSIFY_CYCLES);
+	uint32_t total_c = npu_read32(CORALNPU_TOTAL_CYCLES);
+
+	printk("=== Benchmark ===\n");
+	printk("  Preprocessor : %u cycles (%u ms @ 24MHz)\n",
+	       preproc_c, preproc_c / 24000u);
+	printk("  Classifier   : %u cycles (%u ms @ 24MHz)\n",
+	       classify_c, classify_c / 24000u);
+	printk("  Total        : %u cycles (%u ms @ 24MHz)\n",
+	       total_c, total_c / 24000u);
+}
+
+/* ============================================================
  * 主函数
  * ============================================================ */
 int main(void)
 {
-	printk("OpenTitan Zephyr booted\n");
 	printk("CoralNPU KWS inference test\n");
 	printk("NPU base: 0x%08x\n", CORALNPU_BASE_ADDR);
-	printk("Firmware: %u ITCM words + %u DTCM words\n",
-	       (unsigned int)CORALNPU_KWS_ITCM_WORDS,
-	       (unsigned int)CORALNPU_KWS_DTCM_DATA_WORDS);
+	printk("pcm_input: 0x%08x (%u bytes)\n",
+	       CORALNPU_PCM_INPUT, NOEXT_NPU_INFERENCE_INPUT_SIZE);
+	printk("inference_status: 0x%08x\n", CORALNPU_INFERENCE_STATUS);
+	printk("inference_output: 0x%08x (%u bytes)\n",
+	       CORALNPU_INFERENCE_OUTPUT, NOEXT_NPU_INFERENCE_OUTPUT_SIZE);
 	printk("\n");
 
 	/* 1. 加载固件并启动 NPU */
@@ -198,13 +286,11 @@ int main(void)
 		}
 
 		if (status >= 0) {
-			/* 推理完成 */
 			final_status = status;
 			break;
 		}
 
 		if (status < -1) {
-			/* 错误码 */
 			printk("  ERROR: inference_status = %d\n", (int)status);
 			final_status = status;
 			break;
@@ -221,11 +307,15 @@ int main(void)
 		return -1;
 	}
 
-	/* 3. 打印结果 */
+	/* 3. 打印 benchmark 计时 */
+	printk("\n");
+	npu_print_benchmark();
+
+	/* 4. 打印推理结果 */
 	printk("\n");
 	npu_print_result();
 
-	/* 4. 验证 */
+	/* 5. 验证 */
 	if (final_status != 0) {
 		printk("\nFAILED: inference_status = %d, expected 0\n",
 		       (int)final_status);
