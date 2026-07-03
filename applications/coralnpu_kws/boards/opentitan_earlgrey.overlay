@@ -1,0 +1,7 @@
+/*
+ * Coral NPU 设备树 overlay
+ *
+ * NPU 基地址: 0x42000000 (来自 top_earlgrey_memory.h)
+ * 大小: 8 MiB (0x800000)
+ * 内部映射: ITCM 1MB + DTCM 1MB + CoreCSR 4KB
+ */
