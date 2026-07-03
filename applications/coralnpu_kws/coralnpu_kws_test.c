@@ -53,6 +53,24 @@
 #define CORALNPU_CLASSIFY_CYCLES        NOEXT_NPU_CLASSIFY_CYCLES_ADDR
 #define CORALNPU_TOTAL_CYCLES           NOEXT_NPU_TOTAL_CYCLES_ADDR
 
+/* 环形缓冲区地址 (inference_mode == 3) */
+#define CORALNPU_RING_STATUS            0x00100110u
+#define CORALNPU_RING_STRIDE            0x00100114u
+#define CORALNPU_RING_READ_PTR          0x00100118u
+#define CORALNPU_RING_WRITE_PTR         0x0010011cu
+#define CORALNPU_RING_BUFFER            0x00116190u
+#define CORALNPU_RING_BUFFER_SIZE       20480u  /* 样本数 */
+
+/* 环形缓冲区状态 */
+#define RING_STATUS_IDLE     0u
+#define RING_STATUS_READY    1u
+#define RING_STATUS_BUSY     2u
+#define RING_STATUS_DONE     3u
+
+/* NPU 时钟频率 */
+#define NPU_CLK_HZ          24000000u
+#define AUDIO_SAMPLE_RATE    16000u
+
 /* 分类标签 */
 #define NUM_CATEGORIES 4
 static const char *category_labels[NUM_CATEGORIES] = {
@@ -246,6 +264,149 @@ static void npu_print_benchmark(void)
 }
 
 /* ============================================================
+ * 环形缓冲区流式 KWS
+ * ============================================================ */
+
+/**
+ * 写入 PCM 样本到 NPU 环形缓冲区
+ * 处理回绕: 如果写入跨越缓冲区末尾，分两段写
+ */
+static void ring_write_samples(const int16_t *samples, uint32_t count,
+                               uint32_t write_ptr)
+{
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t pos = (write_ptr + i) % CORALNPU_RING_BUFFER_SIZE;
+		uint32_t addr = CORALNPU_RING_BUFFER + pos * 2;
+		/* 每次写 2 个样本 (32-bit) */
+		if (i + 1 < count) {
+			uint32_t lo = (uint16_t)samples[i];
+			uint32_t hi = (uint16_t)samples[i + 1];
+			npu_write32(addr, lo | (hi << 16));
+			i++;
+		} else {
+			/* 最后一个奇数样本 */
+			uint32_t aligned = addr & ~3u;
+			uint32_t word = npu_read32(aligned);
+			uint32_t shift = (addr & 3u) * 8;
+			word = (word & ~(0xFFFFu << shift)) | ((uint16_t)samples[i] << shift);
+			npu_write32(aligned, word);
+		}
+	}
+}
+
+/**
+ * 流式 KWS 推理 (环形缓冲区模式)
+ *
+ * @param audio_stream  音频数据指针 (int16 PCM)
+ * @param total_samples 音频总样本数
+ * @param stride_samples 每次推理后窗口滑动的样本数
+ *                       0 = 自适应 (根据推理时间自动计算)
+ * @return 0=成功
+ */
+int npu_streaming_kws(const int16_t *audio_stream, uint32_t total_samples,
+                      uint32_t stride_samples)
+{
+	/* 1. 加载固件 */
+	printk("=== Streaming KWS ===\n");
+	int ret = npu_load_firmware();
+	if (ret != 0) {
+		printk("FAILED: firmware load error\n");
+		return ret;
+	}
+
+	/* 2. 设置环形缓冲区模式 */
+	npu_write32(CORALNPU_INFERENCE_MODE, 3u);
+	npu_write32(CORALNPU_RING_STRIDE, stride_samples ? stride_samples : 320u);
+	npu_write32(CORALNPU_RING_READ_PTR, 0u);
+	npu_write32(CORALNPU_RING_WRITE_PTR, 0u);
+
+	/* 3. 写入首批音频 (至少 15840 样本) */
+	uint32_t initial = (total_samples < 15840u) ? total_samples : 15840u;
+	printk("Writing initial %u samples to ring buffer...\n", initial);
+	uint32_t t0 = k_cycle_get_32();
+	ring_write_samples(audio_stream, initial, 0u);
+	uint32_t t1 = k_cycle_get_32();
+	printk("  Ring write: %u cycles (%u ms)\n", t1 - t0, (t1 - t0) / 24000u);
+
+	npu_write32(CORALNPU_RING_WRITE_PTR, initial);
+
+	/* 4. 启动 NPU (inference_mode=3 已设置) */
+
+	/* 5. 流式推理循环 */
+	uint32_t audio_pos = initial;  /* 已写入的音频位置 */
+	uint32_t infer_count = 0;
+	uint32_t total_stride = 0;
+
+	while (audio_pos < total_samples || npu_read32(CORALNPU_RING_STATUS) == RING_STATUS_DONE) {
+		uint32_t ring_status = npu_read32(CORALNPU_RING_STATUS);
+
+		if (ring_status == RING_STATUS_DONE) {
+			/* 推理完成，读取结果 */
+			uint32_t total_c = npu_read32(CORALNPU_TOTAL_CYCLES);
+			uint32_t preproc_c = npu_read32(CORALNPU_PREPROC_CYCLES);
+			uint32_t classify_c = npu_read32(CORALNPU_CLASSIFY_CYCLES);
+
+			uint32_t output_word = npu_read32(CORALNPU_INFERENCE_OUTPUT);
+			int8_t out[4] = {
+				(int8_t)(output_word & 0xFF),
+				(int8_t)((output_word >> 8) & 0xFF),
+				(int8_t)((output_word >> 16) & 0xFF),
+				(int8_t)((output_word >> 24) & 0xFF),
+			};
+			int max_idx = 0;
+			for (int i = 1; i < 4; i++) {
+				if (out[i] > out[max_idx]) max_idx = i;
+			}
+
+			infer_count++;
+			printk("[%u] pred=%s (%d) preproc=%u classify=%u total=%u cycles\n",
+			       infer_count, category_labels[max_idx], max_idx,
+			       preproc_c, classify_c, total_c);
+
+			/* 计算自适应 stride */
+			uint32_t stride = stride_samples;
+			if (stride == 0) {
+				/* 自适应: 推理期间到达的样本数 */
+				stride = total_c * AUDIO_SAMPLE_RATE / NPU_CLK_HZ;
+				if (stride < 320u) stride = 320u;  /* 最小 20ms */
+			}
+			total_stride += stride;
+
+			/* 滑动窗口 */
+			uint32_t read_ptr = npu_read32(CORALNPU_RING_READ_PTR);
+			read_ptr = (read_ptr + stride) % CORALNPU_RING_BUFFER_SIZE;
+			npu_write32(CORALNPU_RING_READ_PTR, read_ptr);
+
+			/* 写入新音频 */
+			uint32_t available = total_samples - audio_pos;
+			if (available > 0) {
+				uint32_t to_write = (available < stride) ? available : stride;
+				uint32_t write_ptr = npu_read32(CORALNPU_RING_WRITE_PTR);
+				ring_write_samples(audio_stream + audio_pos, to_write, write_ptr);
+				write_ptr = (write_ptr + to_write) % CORALNPU_RING_BUFFER_SIZE;
+				npu_write32(CORALNPU_RING_WRITE_PTR, write_ptr);
+				audio_pos += to_write;
+			}
+
+			/* 触发下一次推理 */
+			npu_write32(CORALNPU_RING_STATUS, RING_STATUS_READY);
+
+		} else if (ring_status == RING_STATUS_IDLE) {
+			/* NPU 就绪，触发首次推理 */
+			npu_write32(CORALNPU_RING_STATUS, RING_STATUS_READY);
+		}
+
+		k_busy_wait(1000u);  /* 1ms 轮询 */
+	}
+
+	printk("\n=== Streaming KWS Done ===\n");
+	printk("Total inferences: %u\n", infer_count);
+	printk("Total stride: %u samples (%u ms)\n",
+	       total_stride, total_stride * 1000 / AUDIO_SAMPLE_RATE);
+	return 0;
+}
+
+/* ============================================================
  * 主函数
  * ============================================================ */
 int main(void)
@@ -333,6 +494,15 @@ int main(void)
 		printk("WARNING: inference completed but yes logit = %d\n",
 		       yes_logit);
 	}
+
+#ifdef KWS_STREAMING_MODE
+	/* ── 流式 KWS 模式 ── */
+	printk("\n=== Starting Streaming KWS ===\n");
+	/* 使用内置测试音频循环播放，模拟实时音频流 */
+	/* 实际部署时替换为 PDM 麦克风实时采集 */
+	npu_streaming_kws(kws_pcm, KWS_PCM_LENGTH, 0u);
+	/* stride=0 表示自适应 (根据推理时间自动计算) */
+#endif
 
 	return 0;
 }
