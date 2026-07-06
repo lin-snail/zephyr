@@ -5,12 +5,12 @@
 // PDM ping-pong FIFO chip-level test -- EXTERNAL PAD ONLY (Zephyr port)
 //
 // Validates the ping-pong FIFOs (pp_fifo0 / pp_fifo1):
-//   * Both FIFOs store LEFT-channel PCM samples produced by the CIC.
+//   * Both FIFOs store DATA0-channel PCM samples produced by the CIC.
 //   * The two FIFOs are filled alternately ("cross / ping-pong sampling"):
 //     while one is drained by software the other is filled by hardware,
 //     with ACTIVE_FIFO toggling each time a FIFO reaches 96 words
-//     (192 samples, ~12ms @ 16kHz).
-//   * The interleaved PCM data is dumped (statistics) over UART.
+//     (192 samples, ~24.6ms @ 7.8125kHz).
+//   * PCM is streamed over UART as mono signed 16-bit little-endian data.
 //
 // Register summary (word offsets from TOP_EARLGREY_PDM_BASE_ADDR):
 //   CTRL        0x10  [9]PP_EN [10]FIFO0_CLR [11]FIFO1_CLR
@@ -29,10 +29,13 @@
 // the ISR signals a FIFO-full.
 
 #include <zephyr/kernel.h>
-#include <zephyr/sys/printk.h>
+#include <zephyr/device.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/drivers/uart.h>
 #include <zephyr/sys/sys_io.h>
 #include <zephyr/irq.h>
 #include <zephyr/sys/__assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 /* ========================================================================
@@ -133,11 +136,6 @@ enum {
 enum {
     kPpFifoDepthWords   = 96,
     kPpFifoDepthSamples = 96 * 2,
-};
-
-/* Number of complete ping-pong periods to capture & dump. */
-enum {
-    kPpPeriodsToCapture = 4,
 };
 
 /* Event bits posted by the ISR (matches OT firmware). */
@@ -262,9 +260,6 @@ static void uart_tx_s16le(int16_t sample)
  * ======================================================================== */
 static struct k_event pp_fifo_full_event;
 
-static volatile uint32_t pp_fifo0_irq_count;
-static volatile uint32_t pp_fifo1_irq_count;
-
 /* pp_fifo0_full ISR (PLIC source 132). */
 static void pdm_pp_fifo0_full_isr(const void *arg)
 {
@@ -272,7 +267,6 @@ static void pdm_pp_fifo0_full_isr(const void *arg)
 
     uint32_t pdm = TOP_EARLGREY_PDM_BASE_ADDR;
 
-    pp_fifo0_irq_count++;
     /* Clear the latched INTR_STATE bit (rw1c) so the next fill can fire. */
     mmio_write32(pdm, PDM_INTR_STATE_OFFSET, PDM_INTR_PP_FIFO0_FULL);
     /* Signal main loop to drain FIFO0. */
@@ -286,7 +280,6 @@ static void pdm_pp_fifo1_full_isr(const void *arg)
 
     uint32_t pdm = TOP_EARLGREY_PDM_BASE_ADDR;
 
-    pp_fifo1_irq_count++;
     mmio_write32(pdm, PDM_INTR_STATE_OFFSET, PDM_INTR_PP_FIFO1_FULL);
     k_event_set(&pp_fifo_full_event, EVT_FIFO1_FULL);
 }
@@ -323,9 +316,7 @@ static void pdm_plic_connect(uint32_t src, void (*isr)(const void *))
 
 /* ========================================================================
  * Pinmux configuration via raw MMIO (identical to pdm_fifo_dump).
- *   IOC10 (air L) -> PDM DATA0
- *   IOC11 (air R) -> PDM DATA1
- *   IOC12         -> PDM DATA2
+ *   IOC10         -> PDM DATA0
  *   IOC9          -> PDM CLK (output)
  * ======================================================================== */
 static void pinmux_init(void)
@@ -334,24 +325,14 @@ static void pinmux_init(void)
 
     mmio_write32(base, PINMUX_MIO_PERIPH_INSEL_REGWEN_0_OFFSET
                  + PINMUX_PERIPH_IN_PDM_DATA0 * 4u, 1u);
-    mmio_write32(base, PINMUX_MIO_PERIPH_INSEL_REGWEN_0_OFFSET
-                 + PINMUX_PERIPH_IN_PDM_DATA1 * 4u, 1u);
-    mmio_write32(base, PINMUX_MIO_PERIPH_INSEL_REGWEN_0_OFFSET
-                 + PINMUX_PERIPH_IN_PDM_DATA2 * 4u, 1u);
 
     mmio_write32(base, PINMUX_MIO_PERIPH_INSEL_0_OFFSET
                  + PINMUX_PERIPH_IN_PDM_DATA0 * 4u, PINMUX_INSEL_IOC10);
-    mmio_write32(base, PINMUX_MIO_PERIPH_INSEL_0_OFFSET
-                 + PINMUX_PERIPH_IN_PDM_DATA1 * 4u, PINMUX_INSEL_IOC11);
-    mmio_write32(base, PINMUX_MIO_PERIPH_INSEL_0_OFFSET
-                 + PINMUX_PERIPH_IN_PDM_DATA2 * 4u, PINMUX_INSEL_IOC12);
 
     mmio_write32(base, PINMUX_MIO_OUTSEL_REGWEN_0_OFFSET
                  + PINMUX_MIO_OUT_IOC9 * 4u, 1u);
     mmio_write32(base, PINMUX_MIO_OUTSEL_0_OFFSET
                  + PINMUX_MIO_OUT_IOC9 * 4u, PINMUX_OUTSEL_PDM_CLK);
-
-    printk("pdm_pp: pinmux configured (IOC9=CLK IOC10/11/12=DATA0/1/2)\n");
 }
 
 /* Block (sleeping) until the ISR reports that FIFO `fifo_bit` (0 or 1) is
@@ -375,36 +356,22 @@ static void pp_wait_full(uint32_t fifo_bit, uint32_t *out_active_fifo)
     }
 }
 
-/* Drain one FIFO-full (96 words = 192 samples) and dump statistics.
- * Returns the number of non-zero samples observed (liveness check).
+/* Drain one FIFO-full and transmit mono signed 16-bit PCM over UART.
+ * Each 32-bit FIFO word packs two consecutive 16-bit samples:
+ *   word[15:0]  -> sample0
+ *   word[31:16] -> sample1
+ * Both samples are transmitted in little-endian order.
  */
-static uint32_t drain_and_print(uint32_t pdm, int fifo_id, uint32_t rdata_off)
+static void drain_and_tx_pcm(uint32_t pdm, uint32_t rdata_off)
 {
-    uint32_t nonzero = 0;
-    int16_t s0_min = 0x7FFF, s0_max = -0x8000;
-    int16_t s1_min = 0x7FFF, s1_max = -0x8000;
-    int32_t s0_sum = 0, s1_sum = 0;
-
-    printk("---- FIFO%d drain start (96 words / 192 samples) ----\n", fifo_id);
     for (uint32_t w = 0; w < kPpFifoDepthWords; ++w) {
         uint32_t word = mmio_read32(pdm, rdata_off);
-        int16_t s0 = (int16_t)(word & 0xFFFF);
-        int16_t s1 = (int16_t)(word >> 16);
-        if (s0 != 0) nonzero++;
-        if (s1 != 0) nonzero++;
-        if (s0 < s0_min) s0_min = s0;
-        if (s0 > s0_max) s0_max = s0;
-        if (s1 < s1_min) s1_min = s1;
-        if (s1 > s1_max) s1_max = s1;
-        s0_sum += s0;
-        s1_sum += s1;
+        uint16_t sample0 = (uint16_t)(word & 0xFFFF);
+        uint16_t sample1 = (uint16_t)(word >> 16);
+
+        uart_tx_s16le(pcm_condition_sample(sample0));
+        uart_tx_s16le(pcm_condition_sample(sample1));
     }
-    printk("---- FIFO%d drain done: %u/%u non-zero samples ----\n",
-           fifo_id, nonzero, kPpFifoDepthSamples);
-    printk("  s0: min=%d max=%d avg=%d | s1: min=%d max=%d avg=%d\n",
-           s0_min, s0_max, s0_sum / kPpFifoDepthWords,
-           s1_min, s1_max, s1_sum / kPpFifoDepthWords);
-    return nonzero;
 }
 
 /* ========================================================================
@@ -426,12 +393,10 @@ int main(void)
      */
     pdm_plic_connect(PLIC_SRC_PDM_PP_FIFO0_FULL, pdm_pp_fifo0_full_isr);
     pdm_plic_connect(PLIC_SRC_PDM_PP_FIFO1_FULL, pdm_pp_fifo1_full_isr);
-    printk("pdm_pp: PLIC IRQ 132/133 connected (prio=%u)\n",
-           PLIC_PRIO_FIFO_FULL);
-
     /* ---- 3. Configure & start PDM with ping-pong enabled ---- */
-    /* CLK_DIV=22 -> ~521.74 kHz PDM clock, CIC_SHIFT=15. */
-    mmio_write32(pdm, PDM_CFG_OFFSET, (22u) | (15u << 8) | (15u << 13));
+    mmio_write32(pdm, PDM_CFG_OFFSET,
+                 PDM_CLK_DIV | (PDM_DATA0_CIC_SHIFT << 8) |
+                     (PDM_BONE_CIC_SHIFT << 13));
     mmio_write32(pdm, PDM_FIFO_CTRL_OFFSET, (4u) | (4u << 8));
 
     /* Clear both ping-pong FIFOs first. */
@@ -466,23 +431,15 @@ int main(void)
     /* ---- 4. Continuous capture loop ----
      * Each iteration blocks on the pp_fifoX_full interrupt (via
      * pp_wait_full) until the matching FIFO is full, then drains it and
-     * dumps statistics.  FIFO0/FIFO1 alternate (0,1,0,1,...) because the
-     * ping-pong hardware flips ACTIVE_FIFO on every FIFO-full.
+     * transmits continuous mono s16le PCM with no framing or text logs.
      */
     for (int p = 0;; p++) {
         int expect_fifo = p % 2;  /* 0,1,0,1 */
         uint32_t off = (expect_fifo == 0) ? PDM_FIFO0_RDATA_OFFSET
                                           : PDM_FIFO1_RDATA_OFFSET;
 
-        uint32_t active_after;
-        pp_wait_full((uint32_t)expect_fifo, &active_after);
-
-        printk("pdm_pp: period %d FIFO%d full -> ACTIVE_FIFO now=%u "
-               "(irq0=%u irq1=%u)\n",
-               p, expect_fifo, active_after,
-               pp_fifo0_irq_count, pp_fifo1_irq_count);
-
-        (void)drain_and_print(pdm, expect_fifo, off);
+        pp_wait_full((uint32_t)expect_fifo, NULL);
+        drain_and_tx_pcm(pdm, off);
     }
 
     /* unreachable */
