@@ -1,7 +1,7 @@
 /*
  * NPU streaming inference test with real audio.
- * Uses test PCM audio (16kHz, "yes"), 400ms sliding window.
- * Writes audio in chunks to ring buffer, runs inference until audio ends.
+ * Uses test PCM audio (16kHz, "yes"), 400ms hop.
+ * The NPU input window remains 15840 samples; each step adds 400ms.
  */
 
 #include <zephyr/kernel.h>
@@ -42,9 +42,9 @@
 
 /* Audio params */
 #define AUDIO_RATE      16000u
-#define WINDOW_MS       400u
-#define WINDOW_SAMPLES  (AUDIO_RATE * WINDOW_MS / 1000u)  /* 640 */
-#define STRIDE_SAMPLES  320u  /* 20ms stride */
+#define INPUT_SAMPLES   15840u
+#define HOP_MS          400u
+#define HOP_SAMPLES     (AUDIO_RATE * HOP_MS / 1000u)  /* 6400 */
 
 static const char *labels[] = {"silence", "unknown", "yes", "no"};
 
@@ -115,13 +115,28 @@ static void npu_load_firmware(void)
 	printk("Firmware loaded (%u bytes)\n", NOEXT_NPU_LOAD_FILE_BYTES);
 }
 
-/* Write samples to ring buffer at given position */
+/* Write int16 samples to the NPU ring buffer at the given sample position. */
 static void ring_write(const int16_t *src, uint32_t count, uint32_t write_pos)
 {
 	uint32_t ring_base = CORALNPU_BASE_ADDR + NPU_RING_BUFFER;
-	for (uint32_t i = 0; i < count; i++) {
-		uint32_t byte_off = ((write_pos + i) % RING_SAMPLES) * 2u;
-		sys_write32((uint16_t)src[i], (mem_addr_t)(ring_base + byte_off));
+	uint32_t i = 0u;
+	while (i < count) {
+		uint32_t pos = (write_pos + i) % RING_SAMPLES;
+		uint32_t addr = ring_base + pos * 2u;
+		if ((i + 1u) < count && ((pos & 1u) == 0u)) {
+			uint32_t lo = (uint16_t)src[i];
+			uint32_t hi = (uint16_t)src[i + 1u];
+			sys_write32(lo | (hi << 16), (mem_addr_t)addr);
+			i += 2u;
+		} else {
+			uint32_t aligned = addr & ~3u;
+			uint32_t shift = (addr & 3u) * 8u;
+			uint32_t word = sys_read32((mem_addr_t)aligned);
+			word &= ~(0xFFFFu << shift);
+			word |= ((uint32_t)(uint16_t)src[i]) << shift;
+			sys_write32(word, (mem_addr_t)aligned);
+			i++;
+		}
 	}
 }
 
@@ -130,8 +145,9 @@ int main(void)
 	printk("=== NPU Streaming Test ===\n");
 	printk("Audio: %u samples (%u ms @ %u Hz)\n",
 	       KWS_PCM_LENGTH, KWS_PCM_LENGTH * 1000 / AUDIO_RATE, AUDIO_RATE);
-	printk("Window: %u samples (%u ms)\n", WINDOW_SAMPLES, WINDOW_MS);
-	printk("Stride: %u samples (%u ms)\n", STRIDE_SAMPLES, STRIDE_SAMPLES * 1000 / AUDIO_RATE);
+	printk("Input window: %u samples (%u ms)\n",
+	       INPUT_SAMPLES, INPUT_SAMPLES * 1000 / AUDIO_RATE);
+	printk("Hop/new audio: %u samples (%u ms)\n", HOP_SAMPLES, HOP_MS);
 	printk("\n");
 
 	/* 1. Load firmware */
@@ -173,8 +189,8 @@ int main(void)
 	uint32_t wptr = 0;            /* ring write pointer */
 	uint32_t rptr = 0;            /* ring read pointer */
 
-	/* Write initial window of audio */
-	uint32_t initial = (KWS_PCM_LENGTH < WINDOW_SAMPLES) ? KWS_PCM_LENGTH : WINDOW_SAMPLES;
+	/* Write the full model input window before the first inference. */
+	uint32_t initial = (KWS_PCM_LENGTH < INPUT_SAMPLES) ? KWS_PCM_LENGTH : INPUT_SAMPLES;
 	ring_write(kws_pcm, initial, 0);
 	wptr = initial % RING_SAMPLES;
 	npu_write32(NPU_RING_WRITE_PTR, wptr);
@@ -184,7 +200,7 @@ int main(void)
 	/* Trigger first inference */
 	npu_write32(NPU_RING_STATUS, RING_READY);
 
-	while (audio_pos <= KWS_PCM_LENGTH + STRIDE_SAMPLES) {
+	for (;;) {
 		/* Wait for inference to complete */
 		t0 = k_cycle_get_32();
 		while (npu_read32(NPU_RING_STATUS) != RING_DONE) {
@@ -214,31 +230,29 @@ int main(void)
 		uint32_t ms = cycles / (24000000u / 1000u);
 
 		infer_count++;
-		printk("[%u] pos=%u/%u %s (%d) [%d,%d,%d,%d] cyc=%u(%ums) rptr=%u wptr=%u\n",
+		printk("[%u] end=%u/%u %s (%d) [%d,%d,%d,%d] cyc=%u(%ums) rptr=%u wptr=%u\n",
 		       infer_count, audio_pos, KWS_PCM_LENGTH,
 		       labels[pred], out_bytes[pred],
 		       out_bytes[0], out_bytes[1], out_bytes[2], out_bytes[3],
 		       cycles, ms, rptr, wptr);
 		npu_print_log();
 
-		/* Advance read pointer by stride */
-		rptr = (rptr + STRIDE_SAMPLES) % RING_SAMPLES;
+		if (audio_pos >= KWS_PCM_LENGTH) {
+			break;
+		}
+
+		/* Advance the fixed-size window by 400ms of newly added audio. */
+		rptr = (rptr + HOP_SAMPLES) % RING_SAMPLES;
 		npu_write32(NPU_RING_READ_PTR, rptr);
 
-		/* Write next chunk of audio */
-		if (audio_pos < KWS_PCM_LENGTH) {
-			uint32_t to_write = STRIDE_SAMPLES;
-			if (audio_pos + to_write > KWS_PCM_LENGTH) {
-				to_write = KWS_PCM_LENGTH - audio_pos;
-			}
-			ring_write(kws_pcm + audio_pos, to_write, wptr);
-			wptr = (wptr + to_write) % RING_SAMPLES;
-			npu_write32(NPU_RING_WRITE_PTR, wptr);
-			audio_pos += to_write;
-		} else {
-			/* Audio exhausted, just advance position to exit loop */
-			audio_pos += STRIDE_SAMPLES;
+		uint32_t to_write = HOP_SAMPLES;
+		if (audio_pos + to_write > KWS_PCM_LENGTH) {
+			to_write = KWS_PCM_LENGTH - audio_pos;
 		}
+		ring_write(kws_pcm + audio_pos, to_write, wptr);
+		wptr = (wptr + to_write) % RING_SAMPLES;
+		npu_write32(NPU_RING_WRITE_PTR, wptr);
+		audio_pos += to_write;
 
 		/* Trigger next inference */
 		npu_write32(NPU_RING_STATUS, RING_READY);
