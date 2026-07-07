@@ -39,11 +39,11 @@
 
 /*
  * Prescaler for CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC = 1 000 000 Hz (1 MHz).
- * On FPGA (VU13P / CW310 / CW340) the CPU clock is 24 MHz.
- * prescaler = (CPU_HZ / TIMER_HZ) - 1 = (24 000 000 / 1 000 000) - 1 = 23.
- * step = 1 (increment mtime by 1 every (prescaler+1) CPU cycles).
+ * On this FPGA image, rv_timer is clocked from the 6 MHz peripheral clock.
+ * prescaler = (RV_TIMER_HZ / TIMER_HZ) - 1 = (6 000 000 / 1 000 000) - 1 = 5.
+ * step = 1 (increment mtime by 1 every (prescaler+1) rv_timer cycles).
  */
-#define RV_TIMER_CFG0_PRESCALE_VAL  23
+#define RV_TIMER_CFG0_PRESCALE_VAL  5
 #define RV_TIMER_CFG0_STEP_VAL       1
 
 void soc_early_init_hook(void)

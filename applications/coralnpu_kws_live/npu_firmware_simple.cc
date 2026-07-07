@@ -83,41 +83,54 @@ static void npu_log_write(const char *msg) {
   npu_log_head = h;
 }
 
-__attribute__((noinline, optimize("O0")))
-static void npu_set_ring_status(uint32_t val) {
-  ring_status = val;
-}
-
-__attribute__((noinline, optimize("O0")))
-static uint32_t npu_get_ring_status(void) {
-  return ring_status;
-}
-
-__attribute__((noinline, optimize("O0")))
-static void npu_signal_ready(void) {
-  ring_ready = 1;
-}
-
 /* Use inline asm stores to prevent GCC from optimizing away volatile writes.
  * The compiler may strip even noinline+O0 functions if it thinks there's
  * no observable side effect. Inline asm with "memory" clobber is bulletproof.
  */
-__attribute__((used))
+__attribute__((used, noinline))
+static uint32_t npu_get_ring_status(void) {
+  uint32_t val;
+  asm volatile("lw %0, 0(%1)" : "=r"(val) : "r"(&ring_status) : "memory");
+  return val;
+}
+
+__attribute__((used, noinline))
+static void npu_set_ring_status(uint32_t val) {
+  asm volatile("sw %0, 0(%1)" : : "r"(val), "r"(&ring_status) : "memory");
+}
+
+__attribute__((used, noinline))
+static void npu_signal_ready(void) {
+  uint32_t val = 1;
+  asm volatile("sw %0, 0(%1)" : : "r"(val), "r"(&ring_ready) : "memory");
+}
+
+__attribute__((used, noinline))
 static void npu_set_init_done(uint32_t val) {
   asm volatile("sw %0, 0(%1)" : : "r"(val), "r"(&init_done) : "memory");
 }
 
-__attribute__((used))
+__attribute__((used, noinline))
 static void npu_set_inference_status(int32_t val) {
   asm volatile("sw %0, 0(%1)" : : "r"(val), "r"(&inference_status) : "memory");
 }
 
-__attribute__((used))
+__attribute__((used, noinline))
+static void npu_set_preproc_cycles(uint32_t val) {
+  asm volatile("sw %0, 0(%1)" : : "r"(val), "r"(&preproc_cycles) : "memory");
+}
+
+__attribute__((used, noinline))
+static void npu_set_classify_cycles(uint32_t val) {
+  asm volatile("sw %0, 0(%1)" : : "r"(val), "r"(&classify_cycles) : "memory");
+}
+
+__attribute__((used, noinline))
 static void npu_set_total_cycles(uint32_t val) {
   asm volatile("sw %0, 0(%1)" : : "r"(val), "r"(&total_cycles) : "memory");
 }
 
-__attribute__((used))
+__attribute__((used, noinline))
 static void npu_write_output(int idx, int8_t val) {
   uint32_t addr = (uint32_t)&inference_output[idx];
   asm volatile("sb %0, 0(%1)" : : "r"((uint32_t)(uint8_t)val), "r"(addr) : "memory");
@@ -225,7 +238,6 @@ void ring_read_frame(const int16_t* buf, uint32_t buf_size,
   asm volatile("" ::: "memory"); \
 } while(0)
 
-__attribute__((optimize("O0")))
 int main() {
   tflite::InitializeTarget();
   npu_log_write("[NPU] started, loading models...");
@@ -303,7 +315,6 @@ int main() {
       /* spin */
     }
     npu_set_ring_status(2);  /* processing */
-    npu_log_write("[NPU] rs=2, inferencing...");
 
     uint32_t t_start;
     asm volatile("csrr %0, mcycle" : "=r"(t_start));
@@ -311,6 +322,9 @@ int main() {
     STORE_INFER_STATUS(-1);
 
     /* Phase 1: preprocessor (49 frames) */
+    uint32_t t_preproc_start;
+    asm volatile("csrr %0, mcycle" : "=r"(t_preproc_start));
+
     for (int frame = 0; frame < kFeatureCount; frame++) {
       uint32_t pos = (ring_read_ptr + frame * kAudioStrideSize) % kRingBufferSize;
       ring_read_frame(ring_buffer, kRingBufferSize, pos,
@@ -325,8 +339,16 @@ int main() {
       }
     }
 
+    {
+      uint32_t t_preproc_end;
+      asm volatile("csrr %0, mcycle" : "=r"(t_preproc_end));
+      npu_set_preproc_cycles(t_preproc_end - t_preproc_start);
+    }
+
     /* Phase 2: classifier */
     {
+      uint32_t t_classify_start;
+      asm volatile("csrr %0, mcycle" : "=r"(t_classify_start));
       int result = RunClassifier(speech_interpreter, feature_buffer, inference_output);
       if (result != 0) {
         STORE_INFER_STATUS(result - 200);
@@ -334,6 +356,9 @@ int main() {
         npu_set_ring_status(3);
         goto next_iter;
       }
+      uint32_t t_classify_end;
+      asm volatile("csrr %0, mcycle" : "=r"(t_classify_end));
+      npu_set_classify_cycles(t_classify_end - t_classify_start);
     }
 
     {
@@ -342,7 +367,6 @@ int main() {
       STORE_TOTAL_CYCLES(t_end - t_start);
       STORE_INFER_STATUS(0);
       npu_set_ring_status(3);  /* done */
-      npu_log_write("[NPU] inference done, rs=3");
     }
 
     next_iter:;
