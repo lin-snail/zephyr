@@ -39,11 +39,11 @@
 
 /*
  * Prescaler for CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC = 1 000 000 Hz (1 MHz).
- * On this FPGA image, rv_timer is clocked from the 6 MHz peripheral clock.
- * prescaler = (RV_TIMER_HZ / TIMER_HZ) - 1 = (6 000 000 / 1 000 000) - 1 = 5.
+ * On this FPGA image, rv_timer is clocked from the 12 MHz peripheral clock.
+ * prescaler = (RV_TIMER_HZ / TIMER_HZ) - 1 = (12 000 000 / 1 000 000) - 1 = 11.
  * step = 1 (increment mtime by 1 every (prescaler+1) rv_timer cycles).
  */
-#define RV_TIMER_CFG0_PRESCALE_VAL  5
+#define RV_TIMER_CFG0_PRESCALE_VAL  11
 #define RV_TIMER_CFG0_STEP_VAL       1
 
 void soc_early_init_hook(void)

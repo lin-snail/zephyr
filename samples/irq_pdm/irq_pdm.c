@@ -48,8 +48,8 @@
 #define PLIC_SRC_PDM_PP_FIFO0_FULL         132u
 #define PLIC_SRC_PDM_PP_FIFO1_FULL         133u
 
-/* DATA0 target: 6 MHz / (2 * (5 + 1)) = 500 kHz PDM clock,
- * 500 kHz / OSR64 = 7.8125 kHz PCM.  A smaller CIC shift keeps
+/* DATA0 target: 12 MHz / (2 * (5 + 1)) = 1 MHz PDM clock,
+ * 1 MHz / OSR64 = 15.625 kHz PCM.  A smaller CIC shift keeps
  * the 16-bit PCM stream from collapsing into a few LSBs.
  */
 #define PDM_CLK_DIV                        5u

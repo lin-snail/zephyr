@@ -55,7 +55,7 @@
 #define RING_BUSY  2u
 #define RING_DONE  3u
 
-#define PDM_SAMPLE_RATE_X2   15625u  /* 2 * 7812.5 Hz */
+#define PDM_SAMPLE_RATE_X2   31250u  /* 2 * 15625 Hz */
 #define MODEL_SAMPLE_RATE    16000u
 #define MODEL_SAMPLE_RATE_X2 32000u
 #define MODEL_WINDOW_SAMPLES 15840u
@@ -194,7 +194,7 @@ static int npu_wait_ready(void)
 #define PLIC_SRC_PDM_PP_FIFO0_FULL         132u
 #define PLIC_SRC_PDM_PP_FIFO1_FULL         133u
 
-/* DATA0 target: 6 MHz / (2*(5+1)) = 500 kHz PDM, /OSR64 = 7.8125 kHz PCM. */
+/* DATA0 target: 12 MHz / (2*(5+1)) = 1 MHz PDM, /OSR64 = 15.625 kHz PCM. */
 #define PDM_CLK_DIV                        5u
 #define PDM_DATA0_CIC_SHIFT                8u
 #define PDM_BONE_CIC_SHIFT                 15u
