@@ -59,28 +59,22 @@
 #define MODEL_SAMPLE_RATE    16000u
 #define MODEL_SAMPLE_RATE_X2 32000u
 #define MODEL_WINDOW_SAMPLES 15840u
-/* Original realtime-overlap setting: 6400 samples = 400 ms at 16 kHz.
- * The 24 MHz FPGA NPU takes about 1.266 s per inference, so use a full-window
- * hop for now: lower temporal coverage, but bounded queue pressure.
- */
-#define MODEL_HOP_SAMPLES    MODEL_WINDOW_SAMPLES
-#define MODEL_HOP_MS         990u
+#define MODEL_HOP_SAMPLES    8960u
+#define MODEL_HOP_MS         560u
 
 #define MODEL_QUEUE_BYTES    32768u
 #define MODEL_QUEUE_SIZE     (MODEL_QUEUE_BYTES / sizeof(int16_t))
 #define MODEL_QUEUE_MASK     (MODEL_QUEUE_SIZE - 1u)
 #define NPU_COPY_BURST_SAMPLES 512u
-#define PROFILE_PRINT_EVERY  10u
+#define KWS_CLASS_YES        2
 
 #define PCM_DC_TRACK_SHIFT   8u
-#define PCM_GAIN_SHIFT       6u
+#define PCM_GAIN_SHIFT       7u
 
 #define AUDIO_THREAD_STACK_SIZE 2048
 #define NPU_THREAD_STACK_SIZE   4096
 #define AUDIO_THREAD_PRIORITY   K_PRIO_PREEMPT(0)
 #define NPU_THREAD_PRIORITY     K_PRIO_PREEMPT(1)
-
-static const char *const kLabels[4] = {"silence", "unknown", "yes", "no"};
 
 static inline void npu_write32(uint32_t off, uint32_t val)
 {
@@ -196,7 +190,7 @@ static int npu_wait_ready(void)
 
 /* DATA0 target: 12 MHz / (2*(5+1)) = 1 MHz PDM, /OSR64 = 15.625 kHz PCM. */
 #define PDM_CLK_DIV                        5u
-#define PDM_DATA0_CIC_SHIFT                8u
+#define PDM_DATA0_CIC_SHIFT                7u
 #define PDM_BONE_CIC_SHIFT                 15u
 
 #define PINMUX_MIO_PERIPH_INSEL_0_OFFSET        0xf4u
@@ -407,15 +401,6 @@ static void model_queue_push(int16_t sample)
 	k_spin_unlock(&model_q_lock, key);
 }
 
-static uint32_t model_queue_overflow_count(void)
-{
-	k_spinlock_key_t key = k_spin_lock(&model_q_lock);
-	uint32_t ovf = model_q_overflow;
-
-	k_spin_unlock(&model_q_lock, key);
-	return ovf;
-}
-
 static uint32_t model_queue_pop_chunk(int16_t *dst, uint32_t max_count)
 {
 	k_spinlock_key_t key = k_spin_lock(&model_q_lock);
@@ -616,67 +601,9 @@ static void audio_producer_thread(void *arg1, void *arg2, void *arg3)
 	}
 }
 
-static void print_result(uint32_t infer_count, uint32_t audio_pos, int pred,
-			 int8_t out[4], uint32_t pre_c, uint32_t cls_c, uint32_t total_c,
-			 uint32_t q_level, uint32_t ovf,
-			 uint32_t rptr, uint32_t wptr)
-{
-	printk("[%u] end=%u %s score=%d [%d,%d,%d,%d] pre=%u cls=%u total=%u q=%u ovf=%u rptr=%u wptr=%u\n",
-	       infer_count, audio_pos, kLabels[pred], out[pred],
-	       out[0], out[1], out[2], out[3], pre_c, cls_c, total_c,
-	       q_level, ovf, rptr, wptr);
-}
-
-static void print_profile(void)
-{
-	k_spinlock_key_t key = k_spin_lock(&prof_lock);
-	struct profile_stats p = prof;
-
-	profile_reset_unlocked();
-	k_spin_unlock(&prof_lock, key);
-
-	uint32_t drain_avg = p.drain_count ?
-		p.drain_cycles_sum / p.drain_count : 0u;
-	uint32_t fifo_interval_avg = p.fifo_interval_count ?
-		p.fifo_interval_sum / p.fifo_interval_count : 0u;
-	uint32_t copy_avg = p.copy_count ?
-		p.copy_cycles_sum / p.copy_count : 0u;
-	uint32_t copy_per_sample = p.copy_samples ?
-		p.copy_cycles_sum / p.copy_samples : 0u;
-	int32_t net_q = (int32_t)p.model_push_samples - (int32_t)p.copy_samples;
-	uint32_t done_avg = p.done_to_ready_count ?
-		p.done_to_ready_sum / p.done_to_ready_count : 0u;
-	uint32_t wall_avg = p.ready_to_done_count ?
-		p.ready_to_done_sum / p.ready_to_done_count : 0u;
-	uint32_t npu_avg = p.npu_count ?
-		p.npu_cycles_sum / p.npu_count : 0u;
-	uint32_t pre_avg = p.npu_count ?
-		p.preproc_cycles_sum / p.npu_count : 0u;
-	uint32_t cls_avg = p.npu_count ?
-		p.classify_cycles_sum / p.npu_count : 0u;
-	uint32_t wait_avg = p.consumer_wait_count ?
-		p.consumer_wait_sum / p.consumer_wait_count : 0u;
-
-	printk("[prof] drain=%u/%u cyc (%u) copy=%u/%u cyc (%u, %u spl, %u cyc/spl) done2ready=%u/%u cyc (%u)\n",
-	       drain_avg, p.drain_cycles_max, p.drain_count,
-	       copy_avg, p.copy_cycles_max, p.copy_count,
-	       p.copy_samples, copy_per_sample,
-	       done_avg, p.done_to_ready_max, p.done_to_ready_count);
-	printk("[prof] audio fifo_int=%u/%u cyc (%u) pdm=%u model_push=%u net_q=%d\n",
-	       fifo_interval_avg, p.fifo_interval_max, p.fifo_interval_count,
-	       p.pdm_samples, p.model_push_samples, net_q);
-	printk("[prof] npu_wall=%u/%u cyc (%u) npu_fw=%u/%u cyc (%u) pre=%u/%u cls=%u/%u consumer_wait=%u/%u cyc (%u ev=%u to=%u)\n",
-	       wall_avg, p.ready_to_done_max, p.ready_to_done_count,
-	       npu_avg, p.npu_cycles_max, p.npu_count,
-	       pre_avg, p.preproc_cycles_max,
-	       cls_avg, p.classify_cycles_max,
-	       wait_avg, p.consumer_wait_max, p.consumer_wait_count,
-	       p.consumer_wait_event_count, p.consumer_wait_timeout_count);
-}
-
 static void npu_consumer_loop(void)
 {
-	uint32_t infer_count = 0u;
+	uint32_t yes_count = 0u;
 	uint32_t audio_pos = 0u;
 	uint32_t copy_progress = 0u;
 	uint32_t copy_target = MODEL_WINDOW_SAMPLES;
@@ -750,7 +677,6 @@ static void npu_consumer_loop(void)
 					pred = i;
 				}
 			}
-			infer_count++;
 			uint32_t pre_c = npu_read32(NPU_PREPROC_CYCLES);
 			uint32_t cls_c = npu_read32(NPU_CLASSIFY_CYCLES);
 			uint32_t total_c = npu_read32(NPU_TOTAL_CYCLES);
@@ -776,12 +702,11 @@ static void npu_consumer_loop(void)
 			done_seen_cycle = k_cycle_get_32();
 			did_work = true;
 
-			print_result(infer_count, audio_pos, pred, out, pre_c, cls_c, total_c,
-				     model_queue_level(), model_queue_overflow_count(),
-				     rptr, wptr);
-			if ((infer_count % PROFILE_PRINT_EVERY) == 0u) {
-				print_profile();
+			if (pred == KWS_CLASS_YES) {
+				yes_count++;
 			}
+			printk("yes=%u count=%u\n",
+			       pred == KWS_CLASS_YES ? 1u : 0u, yes_count);
 		}
 
 		if (initial_ready && npu_waiting_for_hop && copy_progress == MODEL_HOP_SAMPLES &&

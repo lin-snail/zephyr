@@ -3,6 +3,7 @@
 
 import sys
 import struct
+import shutil
 from pathlib import Path
 
 def read_elf_segments(elf_path):
@@ -41,7 +42,17 @@ def read_elf_segments(elf_path):
 def read_elf_symbols(elf_path):
     """Read ELF symbol table and return dict of name -> (addr, size)."""
     import subprocess
-    nm = '/home/user008/riscv-tools/bin/riscv64-unknown-elf-nm'
+    nm = shutil.which('riscv64-unknown-elf-nm') or shutil.which('riscv32-unknown-elf-nm')
+    if nm is None:
+        for candidate in (
+            '/home/user008/riscv-tools/bin/riscv64-unknown-elf-nm',
+            '/opt/riscv/bin/riscv64-unknown-elf-nm',
+        ):
+            if Path(candidate).is_file():
+                nm = candidate
+                break
+    if nm is None:
+        raise RuntimeError('Cannot find RISC-V nm tool')
     result = subprocess.run([nm, '-S', elf_path], capture_output=True, text=True)
     symbols = {}
     for line in result.stdout.strip().split('\n'):
