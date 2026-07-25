@@ -1,4 +1,4 @@
-# Coral NPU KWS 工程改动记录（2026-07-25）
+# Coral NPU 语音关键词识别说明
 
 ## 1. 这份文档是给谁看的
 
@@ -472,7 +472,7 @@ yes confidence
 文件：
 
 ```text
-applications/CORALNPU_KWS_WORKLOG_20260725_zh.md
+applications/CORALNPU_KWS_新手使用说明.md
 ```
 
 也就是当前这份文档，用于保存工程背景、Git 快照、改动、命令、结果和
