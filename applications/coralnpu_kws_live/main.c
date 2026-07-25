@@ -6,8 +6,8 @@
  *   - op_test NPU ring-buffer streaming inference (coralnpu_kws_test.c)
  *
  * Audio path:  PDM DATA0 -> CIC (OSR64, 7.8125 kHz) -> pp_fifo0/1
- * (192 samples per interrupt, ~24.6 ms) -> CPU PCM ring queue -> 16 kHz
- * zero-order-hold resampler -> NPU ring_buffer -> CPU prints prediction.
+ * (192 samples per interrupt, ~12.3 ms) -> CPU PCM ring queue ->
+ * NPU ring_buffer -> CPU prints prediction.
  *
  * NPU ring buffer mode: CPU writes PCM, NPU consumes fixed 15840-sample
  * windows, and CPU advances the read pointer by 400 ms after each result.
@@ -16,6 +16,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/printk.h>
+#include <zephyr/sys/time_units.h>
 #include <zephyr/spinlock.h>
 #include <zephyr/irq.h>
 #include <stdint.h>
@@ -55,9 +56,6 @@
 #define RING_BUSY  2u
 #define RING_DONE  3u
 
-#define PDM_SAMPLE_RATE_X2   31250u  /* 2 * 15625 Hz */
-#define MODEL_SAMPLE_RATE    16000u
-#define MODEL_SAMPLE_RATE_X2 32000u
 #define MODEL_WINDOW_SAMPLES 15840u
 #define MODEL_HOP_SAMPLES    8960u
 #define MODEL_HOP_MS         560u
@@ -80,7 +78,6 @@ static inline void npu_write32(uint32_t off, uint32_t val)
 {
 	sys_write32(val, (mem_addr_t)(CORALNPU_BASE_ADDR + off));
 }
-
 static inline uint32_t npu_read32(uint32_t off)
 {
 	return sys_read32((mem_addr_t)(CORALNPU_BASE_ADDR + off));
@@ -229,6 +226,12 @@ enum {
 };
 
 enum {
+	PP_FLAG0       = 1u << 0,
+	PP_FLAG1       = 1u << 1,
+	PP_ACTIVE_FIFO = 1u << 2,
+};
+
+enum {
 	PDM_INTR_PP_FIFO0_FULL = 1u << 8,
 	PDM_INTR_PP_FIFO1_FULL = 1u << 9,
 };
@@ -266,7 +269,6 @@ static struct k_spinlock prof_lock;
 static uint32_t model_q_head;
 static uint32_t model_q_tail;
 static uint32_t model_q_overflow;
-static uint32_t resample_accum;
 static volatile uint32_t total_pdm_samples;
 
 struct profile_stats {
@@ -417,20 +419,6 @@ static uint32_t model_queue_pop_chunk(int16_t *dst, uint32_t max_count)
 	return count;
 }
 
-static uint32_t resampler_push_sample(int16_t sample)
-{
-	uint32_t pushed = 0u;
-
-	resample_accum += MODEL_SAMPLE_RATE_X2;
-	while (resample_accum >= PDM_SAMPLE_RATE_X2) {
-		model_queue_push(sample);
-		resample_accum -= PDM_SAMPLE_RATE_X2;
-		pushed++;
-	}
-
-	return pushed;
-}
-
 static uint32_t copy_model_queue_to_npu(uint32_t count, uint32_t *wptr)
 {
 	uint32_t copied = model_queue_pop_chunk(npu_copy_buf, count);
@@ -546,19 +534,17 @@ static void pdm_init(void)
 	       mmio_read32(pdm, PDM_STATUS_OFFSET) & 1u);
 }
 
-/* Drain one FIFO (96 words = 192 samples) into the 16 kHz CPU model queue. */
+/* Drain one FIFO (96 words = 192 samples) into the CPU model queue. */
 static uint32_t drain_fifo_to_pcm_queue(uint32_t rdata_off)
 {
-	uint32_t pushed = 0u;
-
 	for (uint32_t w = 0u; w < kPpFifoDepthWords; ++w) {
 		uint32_t word = mmio_read32(TOP_EARLGREY_PDM_BASE_ADDR,
 					    rdata_off);
-		pushed += resampler_push_sample(pcm_condition_sample((uint16_t)(word & 0xFFFFu)));
-		pushed += resampler_push_sample(pcm_condition_sample((uint16_t)(word >> 16)));
+		model_queue_push(pcm_condition_sample((uint16_t)(word & 0xFFFFu)));
+		model_queue_push(pcm_condition_sample((uint16_t)(word >> 16)));
 	}
 
-	return pushed;
+	return kPpFifoDepthSamples;
 }
 
 static void audio_producer_thread(void *arg1, void *arg2, void *arg3)
@@ -567,24 +553,38 @@ static void audio_producer_thread(void *arg1, void *arg2, void *arg3)
 	ARG_UNUSED(arg2);
 	ARG_UNUSED(arg3);
 
-	uint32_t last_event_cycle = 0u;
+	uint32_t last_drain_cycle = 0u;
 
-	for (int p = 0;; p++) {
-		int expect_fifo = p % 2;  /* 0,1,0,1 — matches irq_pdm.c */
-		uint32_t mask = (expect_fifo == 0) ? EVT_FIFO0_FULL : EVT_FIFO1_FULL;
-		uint32_t off = (expect_fifo == 0) ? PDM_FIFO0_RDATA_OFFSET
-						  : PDM_FIFO1_RDATA_OFFSET;
+	for (;;) {
+		uint32_t pp_status = mmio_read32(TOP_EARLGREY_PDM_BASE_ADDR,
+						 PDM_PP_STATUS_OFFSET);
+		uint32_t mask;
+		uint32_t off;
 
-		k_event_wait(&pp_fifo_full_event, mask, false, K_FOREVER);
+		/* PP_STATUS is the hardware source of truth. ISR events are
+		 * retained for interrupt acknowledgement/diagnostics, but a
+		 * missing or reordered event must not block FIFO draining.
+		 */
+		if ((pp_status & PP_FLAG0) != 0u) {
+			mask = EVT_FIFO0_FULL;
+			off = PDM_FIFO0_RDATA_OFFSET;
+		} else if ((pp_status & PP_FLAG1) != 0u) {
+			mask = EVT_FIFO1_FULL;
+			off = PDM_FIFO1_RDATA_OFFSET;
+		} else {
+			k_sleep(K_MSEC(1));
+			continue;
+		}
+
 		k_event_clear(&pp_fifo_full_event, mask);
 
-		uint32_t event_cycle = k_cycle_get_32();
+		uint32_t drain_cycle = k_cycle_get_32();
 		uint32_t t0 = k_cycle_get_32();
 		uint32_t pushed = drain_fifo_to_pcm_queue(off);
 		uint32_t dt = k_cycle_get_32() - t0;
 		k_spinlock_key_t key = k_spin_lock(&prof_lock);
-		if (last_event_cycle != 0u) {
-			uint32_t interval = event_cycle - last_event_cycle;
+		if (last_drain_cycle != 0u) {
+			uint32_t interval = drain_cycle - last_drain_cycle;
 			profile_add(&prof.fifo_interval_sum,
 				    &prof.fifo_interval_max, interval);
 			prof.fifo_interval_count++;
@@ -594,7 +594,7 @@ static void audio_producer_thread(void *arg1, void *arg2, void *arg3)
 		prof.pdm_samples += kPpFifoDepthSamples;
 		prof.model_push_samples += pushed;
 		k_spin_unlock(&prof_lock, key);
-		last_event_cycle = event_cycle;
+		last_drain_cycle = drain_cycle;
 
 		total_pdm_samples += kPpFifoDepthSamples;
 		k_event_set(&model_data_event, EVT_MODEL_DATA);
@@ -604,6 +604,7 @@ static void audio_producer_thread(void *arg1, void *arg2, void *arg3)
 static void npu_consumer_loop(void)
 {
 	uint32_t yes_count = 0u;
+	uint32_t inference_count = 0u;
 	uint32_t audio_pos = 0u;
 	uint32_t copy_progress = 0u;
 	uint32_t copy_target = MODEL_WINDOW_SAMPLES;
@@ -615,7 +616,6 @@ static void npu_consumer_loop(void)
 	bool npu_inflight = false;
 	bool npu_waiting_for_hop = false;
 
-	resample_accum = 0u;
 	npu_write32(NPU_RING_READ_PTR, rptr);
 	npu_write32(NPU_RING_WRITE_PTR, wptr);
 	profile_reset();
@@ -664,6 +664,8 @@ static void npu_consumer_loop(void)
 		uint32_t rs = npu_read32(NPU_RING_STATUS);
 		if (rs == RING_DONE && npu_inflight) {
 			uint32_t done_cycle = k_cycle_get_32();
+			uint32_t wall_cycles = done_cycle - ready_kick_cycle;
+			uint32_t wall_us = k_cyc_to_us_floor32(wall_cycles);
 			uint32_t out_word = npu_read32(NPU_INFERENCE_OUTPUT);
 			int8_t out[4] = {
 				(int8_t)(out_word & 0xFF),
@@ -682,9 +684,8 @@ static void npu_consumer_loop(void)
 			uint32_t total_c = npu_read32(NPU_TOTAL_CYCLES);
 			k_spinlock_key_t key = k_spin_lock(&prof_lock);
 			if (ready_kick_cycle != 0u) {
-				uint32_t wall = done_cycle - ready_kick_cycle;
 				profile_add(&prof.ready_to_done_sum,
-					    &prof.ready_to_done_max, wall);
+					    &prof.ready_to_done_max, wall_cycles);
 				prof.ready_to_done_count++;
 			}
 			profile_add(&prof.npu_cycles_sum, &prof.npu_cycles_max, total_c);
@@ -702,11 +703,19 @@ static void npu_consumer_loop(void)
 			done_seen_cycle = k_cycle_get_32();
 			did_work = true;
 
+			inference_count++;
 			if (pred == KWS_CLASS_YES) {
 				yes_count++;
 			}
-			printk("yes=%u count=%u\n",
-			       pred == KWS_CLASS_YES ? 1u : 0u, yes_count);
+			printk("window=%u yes=%u count=%u "
+			       "cpu_enter_cyc=%u cpu_exit_cyc=%u "
+			       "wall_cyc=%u wall_us=%u "
+			       "npu_preproc_cyc=%u npu_classify_cyc=%u "
+			       "npu_total_cyc=%u\n",
+			       inference_count,
+			       pred == KWS_CLASS_YES ? 1u : 0u, yes_count,
+			       ready_kick_cycle, done_cycle,
+			       wall_cycles, wall_us, pre_c, cls_c, total_c);
 		}
 
 		if (initial_ready && npu_waiting_for_hop && copy_progress == MODEL_HOP_SAMPLES &&

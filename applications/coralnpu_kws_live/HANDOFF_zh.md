@@ -127,7 +127,7 @@ mtime tick = 12 MHz / (11 + 1) = 1 MHz
 ```text
 boards/.../opentitan_earlgrey.dts  UART clock-frequency
 soc/lowrisc/opentitan/soc.c        rv_timer prescaler
-applications/.../main.c            PDM_CLK_DIV 和 PDM_SAMPLE_RATE_X2
+applications/.../main.c            PDM_CLK_DIV
 samples/irq_pdm/irq_pdm.c          PDM_CLK_DIV 和录音脚本采样率说明
 ```
 
@@ -140,7 +140,7 @@ PDM microphone
   -> FIFO0/FIFO1 ping-pong 中断，每次 192 个 PCM sample
   -> audio_producer_thread
   -> DC tracking + gain
-  -> 15.625 kHz 到 16 kHz 重采样
+  -> 15.625 kHz PCM 直接入队（不重采样）
   -> CPU model_queue
   -> npu_consumer_thread
   -> NPU ring_buffer
@@ -160,48 +160,40 @@ NPU 消费者只在一轮推理完成后，从 model_queue 取下一段音频写
 
 ## 当前窗口参数
 
-CPU 音频输入：
-
-```c
-PDM_SAMPLE_RATE_X2   = 31250   // 2 * 15625 Hz
-MODEL_SAMPLE_RATE    = 16000
-MODEL_SAMPLE_RATE_X2 = 32000
-```
+CPU 音频输入是 15.625 kHz，当前不再重采样到模型标称的 16 kHz。
 
 KWS 窗口：
 
 ```c
-MODEL_WINDOW_SAMPLES = 15840   // 16 kHz 下 990 ms
-MODEL_HOP_SAMPLES    = MODEL_WINDOW_SAMPLES
-MODEL_HOP_MS         = 990
+MODEL_WINDOW_SAMPLES = 15840
+MODEL_HOP_SAMPLES    = 8960
 ```
 
-当前是非重叠窗口：
+NPU 按 16 kHz 解释时：
 
 ```text
 window = 15840 / 16000 = 990 ms
-hop    = 15840 / 16000 = 990 ms
+hop    = 8960 / 16000 = 560 ms
 ```
 
-之前的重叠目标是：
+但按实际 15.625 kHz PDM 输入计算：
 
 ```text
-MODEL_HOP_SAMPLES = 6400
-hop = 6400 / 16000 = 400 ms
+window = 15840 / 15625 = 1013.76 ms
+hop    = 8960 / 15625 = 573.44 ms
 ```
-
-但当前 NPU 48 MHz 下单次推理约 633 ms，400 ms hop 必然积压。为了让
-`ovf=0`，当前使用整窗 hop。
 
 ## CPU 线程说明
 
 `audio_producer_thread()`：
 
-- 按 `FIFO0, FIFO1, FIFO0, FIFO1` 顺序等待 PDM FIFO full 事件。
+- 轮询 `PP_STATUS`，根据 `FLAG0/FLAG1` 排空实际已满的 FIFO。ISR event
+  仍用于中断确认，但不再作为选择 FIFO 的依据，因此 FIFO full event
+  丢失或乱序不会阻塞录音。
 - 每次 drain 96 个 32-bit FIFO word，也就是 192 个 PCM sample。
 - 对每个 sample 做 `pcm_condition_sample()`：DC tracking 和 gain。
-- 用 `resampler_push_sample()` 从 15.625 kHz 推到 16 kHz。
-- 把模型采样率下的 int16 sample 写入 `model_queue`。
+- 不做重采样，每个 15.625 kHz int16 PCM sample 一对一写入
+  `model_queue`。
 - 更新 profile：
   - `fifo_interval`
   - `drain_cycles`
@@ -218,7 +210,11 @@ hop = 6400 / 16000 = 400 ms
 - 读取分类结果、NPU cycle 计数和 ring 指针。
 - 把 CPU/NPU 读指针推进 `MODEL_HOP_SAMPLES`。
 - 从 `model_queue` 取下一段 hop 写入 NPU ring。
-- 每次推理打印一行结果，每 10 次打印一次 profile。
+- 每次推理打印一行结果，其中 `cpu_enter_cyc` 是 CPU 写
+  `ring_status=READY` 前读取的时间，`cpu_exit_cyc` 是 CPU 检测到
+  `ring_status=DONE` 后读取的时间，`wall_cyc/wall_us` 是端到端推理
+  等待时间；同时打印 NPU 内部的 `npu_preproc_cyc`、
+  `npu_classify_cyc` 和 `npu_total_cyc`。
 
 `npu_consumer_thread()` 里的 wait 不是主要瓶颈。现在 profile 里
 `consumer_wait` 主要是消费者等音频数据或轮询事件；真正决定吞吐的是

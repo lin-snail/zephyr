@@ -115,7 +115,7 @@ If a future bitstream changes `clk_io`, update these together:
 ```text
 boards/.../opentitan_earlgrey.dts  UART clock-frequency
 soc/lowrisc/opentitan/soc.c        rv_timer prescaler
-applications/.../main.c            PDM_CLK_DIV and PDM_SAMPLE_RATE_X2
+applications/.../main.c            PDM_CLK_DIV
 samples/irq_pdm/irq_pdm.c          PDM_CLK_DIV and capture sample rate notes
 ```
 
@@ -128,7 +128,7 @@ PDM microphone
   -> ping-pong FIFO0/FIFO1, 192 PCM samples per interrupt
   -> audio_producer_thread
   -> DC tracking + gain
-  -> 15.625 kHz to 16 kHz zero-order-hold resampler
+  -> 15.625 kHz PCM directly queued (no resampling)
   -> CPU model_queue
   -> npu_consumer_thread
   -> NPU ring buffer
@@ -139,48 +139,41 @@ PDM microphone
 
 ## Current Runtime Parameters
 
-CPU audio input:
-
-```c
-PDM_SAMPLE_RATE_X2   = 31250   // 2 * 15625 Hz
-MODEL_SAMPLE_RATE    = 16000
-MODEL_SAMPLE_RATE_X2 = 32000
-```
+CPU audio input is 15.625 kHz and is no longer resampled to the model's
+nominal 16 kHz rate.
 
 KWS windowing:
 
 ```c
-MODEL_WINDOW_SAMPLES = 15840   // 990 ms at 16 kHz
-MODEL_HOP_SAMPLES    = MODEL_WINDOW_SAMPLES
-MODEL_HOP_MS         = 990
+MODEL_WINDOW_SAMPLES = 15840
+MODEL_HOP_SAMPLES    = 8960
 ```
 
-Current mode is non-overlapping:
+As interpreted by the NPU at 16 kHz:
 
 ```text
 window = 15840 / 16000 = 990 ms
-hop    = 15840 / 16000 = 990 ms
+hop    = 8960 / 16000 = 560 ms
 ```
 
-The previous overlapping target was:
+At the actual 15.625 kHz PDM input rate:
 
 ```text
-MODEL_HOP_SAMPLES = 6400
-hop = 6400 / 16000 = 400 ms
+window = 15840 / 15625 = 1013.76 ms
+hop    = 8960 / 15625 = 573.44 ms
 ```
-
-At 48 MHz, one NPU inference is about `633 ms`, so 400 ms hop still overloads.
-The full-window hop is used to keep the queue stable and `ovf=0`.
 
 ## CPU Thread Model
 
 `audio_producer_thread()`:
 
-- Waits for PDM FIFO full events in strict `FIFO0, FIFO1, FIFO0, FIFO1` order.
+- Polls `PP_STATUS` and drains whichever FIFO is actually full. ISR events are
+  retained for interrupt acknowledgement, but are not the source of truth, so
+  a missing or reordered FIFO-full event cannot block capture.
 - Drains 96 32-bit FIFO words = 192 PCM samples.
 - Runs `pcm_condition_sample()` for DC removal and gain.
-- Runs `resampler_push_sample()` to produce 16 kHz model samples.
-- Pushes samples into `model_queue`.
+- Pushes each 15.625 kHz PCM sample directly into `model_queue` without
+  resampling.
 - Updates profile counters:
   - `fifo_interval`
   - `drain_cycles`
@@ -196,7 +189,11 @@ The full-window hop is used to keep the queue stable and `ovf=0`.
 - Reads output scores and cycle counters.
 - Advances CPU/NPU read pointer by `MODEL_HOP_SAMPLES`.
 - Copies the next hop from `model_queue` to the NPU ring buffer.
-- Prints one result per inference and profile every 10 inferences.
+- Prints one result per inference. `cpu_enter_cyc` is sampled immediately
+  before CPU writes `ring_status=READY`, and `cpu_exit_cyc` immediately after
+  CPU observes `ring_status=DONE`. `wall_cyc/wall_us` reports end-to-end
+  inference wait time, alongside the NPU's internal preprocessor, classifier,
+  and total cycle counters.
 
 The audio producer does not wait for NPU. This keeps PDM FIFO service independent
 from NPU inference time.
@@ -539,4 +536,3 @@ Use commit identity:
 ```sh
 git -c user.name="AndreaFrederica" -c user.email="andreafrederica@outlook.com" ...
 ```
-
