@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="840" viewBox="0 0 1400 840">
+  <defs>
+    <style>
+      .title { font: 700 34px "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #183153; }
+      .block-title { font: 700 28px "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #ffffff; }
+      .block-sub { font: 500 18px "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #dcecff; }
+      .signal { font: 600 18px "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #22324a; }
+      .note { font: 500 16px "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #52637a; }
+      .line { fill: none; stroke: #345270; stroke-width: 4; stroke-linecap: round; }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#345270"/>
+    </marker>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="5" stdDeviation="6" flood-color="#17324d" flood-opacity="0.14"/>
+    </filter>
+  </defs>
+
+  <rect width="1400" height="840" fill="#f7fafc"/>
+  <text x="700" y="62" text-anchor="middle" class="title">音频智能处理系统框图</text>
+  <text x="700" y="92" text-anchor="middle" class="note">模块与主要接口信号</text>
+
+  <!-- Blocks -->
+  <g filter="url(#shadow)">
+    <rect x="90" y="318" width="220" height="150" rx="18" fill="#22a06b"/>
+    <rect x="535" y="300" width="280" height="185" rx="22" fill="#2563a9"/>
+    <rect x="1020" y="145" width="230" height="135" rx="18" fill="#7456b8"/>
+    <rect x="1020" y="320" width="230" height="135" rx="18" fill="#b05d36"/>
+    <rect x="535" y="625" width="280" height="135" rx="18" fill="#117c8a"/>
+    <rect x="1020" y="575" width="230" height="135" rx="18" fill="#596579"/>
+  </g>
+
+  <text x="200" y="378" text-anchor="middle" class="block-title">PDM</text>
+  <text x="200" y="413" text-anchor="middle" class="block-sub">数字麦克风</text>
+
+  <text x="675" y="377" text-anchor="middle" class="block-title">CPU</text>
+  <text x="675" y="413" text-anchor="middle" class="block-sub">主控 / 数据处理</text>
+
+  <text x="1135" y="201" text-anchor="middle" class="block-title">RAM</text>
+  <text x="1135" y="235" text-anchor="middle" class="block-sub">运行内存</text>
+
+  <text x="1135" y="376" text-anchor="middle" class="block-title">ROM</text>
+  <text x="1135" y="410" text-anchor="middle" class="block-sub">程序 / 固件</text>
+
+  <text x="675" y="681" text-anchor="middle" class="block-title">NPU</text>
+  <text x="675" y="715" text-anchor="middle" class="block-sub">神经网络加速</text>
+
+  <text x="1135" y="631" text-anchor="middle" class="block-title">串口</text>
+  <text x="1135" y="665" text-anchor="middle" class="block-sub">UART</text>
+
+  <!-- PDM signals: separate directions for clarity -->
+  <path class="line" d="M 535 350 L 310 350" marker-end="url(#arrow)"/>
+  <text x="422" y="334" text-anchor="middle" class="signal">PDM_CLK</text>
+  <path class="line" d="M 310 430 L 535 430" marker-end="url(#arrow)"/>
+  <text x="422" y="462" text-anchor="middle" class="signal">PDM_DATA</text>
+
+  <!-- CPU to RAM -->
+  <path class="line" d="M 815 332 C 890 275, 925 220, 1020 212"
+        marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <rect x="821" y="222" width="194" height="58" rx="12" fill="#f7fafc" opacity="0.96"/>
+  <text x="918" y="246" text-anchor="middle" class="signal">ADDR / DATA</text>
+  <text x="918" y="269" text-anchor="middle" class="signal">R/W</text>
+
+  <!-- CPU to ROM -->
+  <path class="line" d="M 815 392 L 1020 392"
+        marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <rect x="835" y="353" width="166" height="66" rx="12" fill="#f7fafc" opacity="0.96"/>
+  <text x="918" y="377" text-anchor="middle" class="signal">ADDR / DATA</text>
+  <text x="918" y="402" text-anchor="middle" class="signal">CS / RD</text>
+
+  <!-- CPU to NPU -->
+  <path class="line" d="M 675 485 L 675 625"
+        marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <rect x="694" y="529" width="126" height="58" rx="12" fill="#f7fafc" opacity="0.96"/>
+  <text x="757" y="553" text-anchor="middle" class="signal">AXI / AHB</text>
+  <text x="757" y="577" text-anchor="middle" class="signal">IRQ</text>
+
+  <!-- CPU to UART -->
+  <path class="line" d="M 815 443 C 910 470, 930 610, 1020 642"
+        marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <rect x="862" y="515" width="118" height="59" rx="12" fill="#f7fafc" opacity="0.96"/>
+  <text x="921" y="540" text-anchor="middle" class="signal">TXD</text>
+  <text x="921" y="564" text-anchor="middle" class="signal">RXD</text>
+
+  <!-- Direction note -->
+  <line x1="90" y1="792" x2="150" y2="792" class="line" marker-end="url(#arrow)"/>
+  <text x="170" y="798" class="note">箭头表示主要信号方向；双箭头表示双向通信</text>
+</svg>
