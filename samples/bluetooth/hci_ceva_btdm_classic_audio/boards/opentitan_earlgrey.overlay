@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/ {
+	chosen {
+		zephyr,bt-hci = &ceva_btdm0;
+	};
+};
+
+&ram0 {
+	/* Custom OpenTitan BTDM silicon bring-up target: 480 KiB main SRAM. */
+	reg = <0x10000000 0x78000>;
+};
+
+&ceva_btdm0 {
+	status = "okay";
+	instance-id = <0>;
+	rf-clock-frequency = <32000000>;
+};

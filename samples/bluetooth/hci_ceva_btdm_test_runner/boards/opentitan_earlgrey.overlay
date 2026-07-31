@@ -1,0 +1,44 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/ {
+	chosen {
+		zephyr,bt-hci = &ceva_btdm0;
+	};
+};
+
+&ram0 {
+	reg = <0x10000000 0x80000>;
+};
+
+&ceva_btdm0 {
+	reg = <0x42800000 0x20000>;
+	/*
+	 * from_mainv0.1 single-instance SoC routes the 13 ceva_btdm controller
+	 * IRQs to PLIC sources 197..209 (see generated top_earlgrey.sv). The base
+	 * dtsi still describes the legacy 183..195 layout, so without this override
+	 * the CEVA scheduler interrupt is never delivered and the controller never
+	 * arms a TX event (the long-standing "never transmit" wall).
+	 */
+	interrupts = <197 1>, <198 1>, <199 1>,
+		     <200 1>, <201 1>, <202 1>, <203 1>,
+		     <204 1>, <205 1>, <206 1>,
+		     <207 1>, <208 1>, <209 1>;
+	status = "okay";
+	instance-id = <0>;
+	rf-clock-frequency = <32000000>;
+};
+
+&plic {
+	/*
+	 * NumSrc grew to 210 (highest ceva IRQ = 209). The base dtsi still declares
+	 * riscv,ndev=209, which makes the PLIC driver treat source 209 (dm_fifo) as
+	 * out of range and deliver it as a spurious interrupt. Match the hardware.
+	 */
+	riscv,ndev = <210>;
+};
+
+&uart1 {
+	status = "okay";
+	clock-frequency = <125000>;
+	current-speed = <7200>;
+};

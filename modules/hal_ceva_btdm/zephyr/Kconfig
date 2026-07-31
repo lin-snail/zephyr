@@ -1,0 +1,290 @@
+# SPDX-License-Identifier: Apache-2.0
+# CEVA RivieraWaves BT5.2 controller — Zephyr Kconfig
+
+config ZEPHYR_HAL_CEVA_BTDM_MODULE
+	bool
+
+menuconfig BT_CTLR_CEVA_BTDM
+	bool "CEVA RivieraWaves BT5.2 Controller (OpenTitan ceva_btdm IP)"
+	depends on BT_HCI
+	depends on DT_HAS_LOWRISC_CEVA_BTDM_ENABLED
+	help
+	  Use the CEVA RivieraWaves BT5.2 controller bound to the OpenTitan
+	  ceva_btdm IP block. This option is selected by the
+	  CONFIG_BT_CEVA_BTDM HCI driver and pulls in the CEVA controller
+	  source tree (located through CEVA_BT52_ROOT, or the default
+	  sibling ../CEVA_BT5.2 workspace path) plus the Zephyr porting
+	  adapter under modules/hal_ceva_btdm/porting/.
+
+if BT_CTLR_CEVA_BTDM
+
+config BT_CTLR_CEVA_BTDM_RX_STACK_SIZE
+	int "RX/scheduler thread stack size"
+	default 8192
+	help
+	  Stack size for the thread that runs the CEVA controller scheduler
+	  via rwip_schedule(). The vendor scheduler can execute HCI, link-layer,
+	  crypto, and ISO data-path work on this call chain, so keep this larger
+	  than a simple byte-stream RX shim stack.
+
+config BT_CTLR_CEVA_BTDM_RX_PRIO
+	int "RX/scheduler thread priority (cooperative)"
+	default -2
+	range -16 -1
+	help
+	  Cooperative priority for the CEVA scheduler thread. Must be high
+	  enough to not get starved by application threads, but should not
+	  outrank Zephyr system work-queue.
+
+# ---------------- ke_mem heaps ----------------
+
+config BT_CTLR_CEVA_BTDM_KE_HEAP_ENV
+	int "ke_mem ENV heap (bytes)"
+	default 2048
+
+config BT_CTLR_CEVA_BTDM_KE_HEAP_MSG
+	int "ke_mem MSG heap (bytes)"
+	default 8192
+
+config BT_CTLR_CEVA_BTDM_KE_HEAP_NON_RETENTION
+	int "ke_mem NON_RETENTION heap (bytes)"
+	default 4096
+
+config BT_CTLR_CEVA_BTDM_KE_HEAP_RETENTION
+	int "ke_mem RETENTION heap (bytes)"
+	default 2048
+
+# ---------------- CEVA feature flags (CFG_*) ----------------
+
+config BT_CTLR_CEVA_BTDM_BLE
+	bool "Enable BLE (CFG_BLE)"
+	default y
+
+config BT_CTLR_CEVA_BTDM_BR_EDR
+	bool "Enable BR/EDR (CFG_BT)"
+
+config BT_CTLR_CEVA_BTDM_PERIPHERAL
+	bool "Enable LE Peripheral role (CFG_PERIPHERAL)"
+	default y
+
+config BT_CTLR_CEVA_BTDM_CENTRAL
+	bool "Enable LE Central role (CFG_CENTRAL)"
+	default y
+
+config BT_CTLR_CEVA_BTDM_BROADCASTER
+	bool "Enable LE Broadcaster role (CFG_BROADCASTER)"
+	default y
+
+config BT_CTLR_CEVA_BTDM_OBSERVER
+	bool "Enable LE Observer role (CFG_OBSERVER)"
+	default y
+
+config BT_CTLR_CEVA_BTDM_PHY_2M
+	bool "Enable LE 2M PHY"
+	default y
+
+config BT_CTLR_CEVA_BTDM_PHY_CODED
+	bool "Enable LE Coded PHY"
+
+config BT_CTLR_CEVA_BTDM_CIS
+	bool "Enable Connected Isochronous Streams (CFG_CIS)"
+	default y
+
+config BT_CTLR_CEVA_BTDM_BIS
+	bool "Enable Broadcast Isochronous Streams (CFG_BIS)"
+	default y
+
+config BT_CTLR_CEVA_BTDM_LE_PWR_CTRL
+	bool "Enable LE Power Control (CFG_LE_PWR_CTRL)"
+	default y
+
+config BT_CTLR_CEVA_BTDM_AOD
+	bool "Enable Direction Finding AoD (CFG_AOD)"
+
+config BT_CTLR_CEVA_BTDM_AOA
+	bool "Enable Direction Finding AoA (CFG_AOA)"
+
+config BT_CTLR_CEVA_BTDM_NVDS
+	bool "Enable CEVA NVDS subsystem (CFG_NVDS)"
+	default y
+
+config BT_CTLR_CEVA_BTDM_DBG
+	bool "Enable CEVA debug/trace (CFG_DBG)"
+
+config BT_CTLR_CEVA_BTDM_RF
+	string "CEVA RF shim name"
+	default "btipt"
+	help
+	  Selects modules/rf/src/rf_<name>.c from the CEVA source drop and
+	  the matching CFG_RF_* compile define. The default `btipt` matches
+	  the generic BT IP test radio shim available in the local CEVA BT5.2
+	  package and keeps the controller source set linkable before a real
+	  OpenTitan radio frontend is selected.
+
+# ---------------- Zephyr-port tuning ----------------
+
+config BT_CTLR_CEVA_BTDM_FAKE_EIF
+	bool "Use a virtual EIF for HCI bridge (recommended)"
+	default y
+	help
+	  Provide rwip_eif_get() with a software-only struct rwip_eif_api
+	  that pipes bytes to/from the hci_ceva_btdm driver instead of a
+	  physical UART. This lets Zephyr Host talk to the CEVA controller
+	  without modifying hci_tl.c / h4tl.c.
+
+config CEVA_PORT_HCI_BYPASS_EIF
+	bool "Use structured HCI Direct Inject for Host-to-Controller traffic"
+	default n
+	depends on BT_CTLR_CEVA_BTDM_FAKE_EIF
+	help
+	  Queue complete HCI packets from the Zephyr Host and inject them into
+	  the CEVA HCI layer from the dedicated controller scheduler thread.
+	  This bypasses the fake EIF and H4TL parser in the Host-to-Controller
+	  direction only. The Controller-to-Host direction remains unchanged.
+
+config CEVA_PORT_HCI_DIRECT_INJECT_QUEUE_DEPTH
+	int "Direct Inject queue depth"
+	default 8
+	range 2 64
+	depends on CEVA_PORT_HCI_BYPASS_EIF
+	help
+	  Maximum number of complete HCI packets waiting for the CEVA thread.
+	  A full queue returns -ENOSPC to the Zephyr HCI send path.
+
+config CEVA_PORT_HCI_DIRECT_INJECT_MAX_PACKET_SIZE
+	int "Maximum Direct Inject HCI packet size"
+	default 260
+	range 8 1024
+	depends on CEVA_PORT_HCI_BYPASS_EIF
+	help
+	  Maximum packet size excluding the H:4 type byte and including the
+	  native HCI header. The default covers 255-byte HCI command parameters
+	  and the project's 251-byte ACL/ISO payload configuration.
+
+config BT_CTLR_CEVA_BTDM_LOG_LEVEL
+	int "CEVA porting log level"
+	default 3
+	range 0 4
+
+config BT_CTLR_CEVA_BTDM_MMIO_TRACE
+	bool "Trace CEVA controller MMIO/EM accesses"
+	help
+	  Emit parseable printk() lines for CEVA vendor register and Exchange
+	  Memory accessors routed through the OpenTitan porting reg_access.h
+	  shim. This is intended for bring-up only: the trace is verbose and can
+	  slow full-chip simulation substantially.
+
+config BT_CTLR_CEVA_BTDM_MMIO_TRACE_LIMIT
+	int "Maximum CEVA MMIO trace records"
+	default 2048
+	depends on BT_CTLR_CEVA_BTDM_MMIO_TRACE
+	help
+	  Maximum number of trace records emitted across the image. Additional
+	  accesses are silently counted but not printed.
+
+config BT_CTLR_CEVA_BTDM_ACT
+	int "Maximum BLE activities (CFG_ACT)"
+	default 12
+
+config BT_CTLR_CEVA_BTDM_RAL
+	int "Maximum BLE resolving-list entries (CFG_RAL)"
+	default 3
+
+config BT_CTLR_CEVA_BTDM_BT_ACL
+	int "Maximum BR/EDR ACL links (CFG_CON_ACL)"
+	default 7
+	depends on BT_CTLR_CEVA_BTDM_BR_EDR
+
+config BT_CTLR_CEVA_BTDM_BT_SCO
+	int "Maximum BR/EDR SCO links (CFG_CON_SCO)"
+	default 2
+	depends on BT_CTLR_CEVA_BTDM_BR_EDR
+
+config BT_CTLR_CEVA_BTDM_CLASSIC_SCO_PCM_ROUTE
+	bool "Route Classic SCO/eSCO audio to controller PCM"
+	default y
+	depends on BT_CTLR_CEVA_BTDM_BR_EDR
+	depends on BT_CTLR_CEVA_BTDM_BT_SCO > 0
+	help
+	  Provide CEVA NVDS defaults for PARAM_ID_SYNC_CONFIG and
+	  PARAM_ID_PCM_SETTINGS so old-style HCI setup/accept synchronous
+	  connection commands route SCO/eSCO samples through the controller PCM
+	  block. This matches the supported Zephyr pattern used by vendor HCI
+	  drivers when the host stack has no generic SCO payload buffer path.
+
+	  The option configures the CEVA controller only. The OpenTitan SoC
+	  wrapper and board must still promote the CEVA PCM pins/clocking to a
+	  real codec or audio interface before end-to-end HFP voice can play or
+	  capture samples.
+
+config BT_CTLR_CEVA_BTDM_ISO_CON
+	int "Maximum BLE ISO connections (CFG_ISO_CON)"
+	default 3
+	depends on BT_CTLR_CEVA_BTDM_CIS || BT_CTLR_CEVA_BTDM_BIS
+
+config BT_CTLR_CEVA_BTDM_ISOGEN
+	bool "Enable CEVA ISO payload generator (CFG_ISOGEN)"
+	default y
+	depends on BT_CTLR_CEVA_BTDM_CIS || BT_CTLR_CEVA_BTDM_BIS
+
+config BT_CTLR_CEVA_BTDM_ISOOHCI
+	bool "Enable CEVA ISO over HCI data path (CFG_ISOOHCI)"
+	default y
+	depends on BT_CTLR_CEVA_BTDM_CIS || BT_CTLR_CEVA_BTDM_BIS
+	help
+	  Route LE Audio CIS/BIS SDUs through HCI ISO packets. This is the
+	  OpenTitan bring-up path because it uses the existing virtual H:4/HCI
+	  bridge and does not require a board-specific PCM data path.
+
+# ---------------- Hardware layout ----------------
+
+config BT_CTLR_CEVA_BTDM_EM_OFFSET
+	hex "Exchange-Memory offset inside the ceva_btdm MMIO window"
+	default 0x10000
+	help
+	  Byte offset, inside the single TL-UL window exposed by the
+	  ceva_btdm IP, at which the Exchange Memory (EM) region begins.
+	  The CEVA controller stack reaches EM through `EM_BASE_ADDR`
+	  (defined in ip/em/api/em_map.h), which the porting layer sets
+	  to `<window-base> + EM_OFFSET`.
+
+	  Default 0x10000 derives from the vendor RTL:
+	    hw/ip/ceva_btdm/rtl_vendor/DM/rw_dm_ahb_if/verilog/rtl/rw_dm_ahb_if.v
+	    hw/ip/ceva_btdm/rtl/ceva_btdm_tlul_to_ahb.sv
+	    hw/ip/ceva_btdm/rtl_vendor/env/CONF/user_defines_dm.v
+	  defines RW_DM_ADDRESS_WIDTH = 16 -> haddr is 17 bits = 128 KiB
+	  visible TL-UL window (DT reg-size 0x20000). The wrapper routes
+	  haddr[16]=0 to the register file (lower 64 KiB) and haddr[16]=1
+	  to the Exchange Memory (upper 64 KiB) -> EM offset = 0x10000.
+
+config BT_CTLR_CEVA_BTDM_OT_CLKRST
+	bool "Ungate clock and de-assert reset for the ceva_btdm IP at init"
+	default y
+	help
+	  When set, ceva_port_init() best-effort programs OpenTitan
+	  clock-manager / reset-manager so that the ceva_btdm IP has its
+	  clock running and reset released before any MMIO access. If the
+	  devicetree node carries `ot-clkmgr` / `ot-rstmgr` phandles the
+	  porting layer drives them; otherwise it logs a warning and
+	  assumes the boot ROM (or test_rom) has already done so -- which
+	  is the case on current opentitan_earlgrey boards.
+
+config BT_CTLR_CEVA_BTDM_PORTING_ONLY
+	bool "Build only the Zephyr porting layer (skip CEVA controller TUs)"
+	default n
+	help
+	  When set, the module CMakeLists.txt builds ONLY the files under
+	  modules/hal_ceva_btdm/porting/ and skips every CEVA controller
+	  source set (modules/, ip/ble/ll, ip/bt, ...).
+
+	  This exists for one specific case: developers and CI runners that
+	  do NOT have the CEVA `_reg_em_*.h` autogen headers (PORTING_PLAN
+	  §15 item 1) need a way to keep verifying that the porting layer
+	  itself compiles after refactors. Without this knob, every change
+	  to ceva_port_*.c would have to be accompanied by either the
+	  vendor headers or a build-failure-by-design.
+
+	  An audit build with this option enabled produces no usable
+	  bluetooth runtime; it is purely a compile-only gate.
+
+endif # BT_CTLR_CEVA_BTDM

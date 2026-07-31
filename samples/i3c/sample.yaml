@@ -1,0 +1,5 @@
+sample:
+  name: UART + I3C Loopback
+  description: >
+    UART loopback (echo) + I3C controller read/write sample
+    targeting FRDM-MCXA156 with on-board P3T1755 temperature sensor.

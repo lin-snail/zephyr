@@ -22,24 +22,24 @@
 - 软件不是轮询 FIFO，而是等待中断后再排空对应 FIFO
 - FIFO 中的 PCM 数据会被拆成 `16-bit sample` 后连续送到 UART
 - UART 发送已经改成 `TX interrupt-driven`
-- 当前 DATA0 输出目标为 `mono / signed 16-bit / little-endian / about 7812.5 Hz`
+- 当前 DATA0 输出目标为 `mono / signed 16-bit / little-endian / about 15625 Hz`
 
 ## 3. 当前硬件和采样参数
 
 当前参数前提如下：
 
-- PDM 源时钟：`6 MHz`
+- PDM 源时钟：`12 MHz`
 - `clk_div = 5`
-- 时钟公式：`PDM_CLK = 6 MHz / (2 * (clk_div + 1))`
-- 计算结果：`PDM_CLK = 500 kHz`
+- 时钟公式：`PDM_CLK = 12 MHz / (2 * (clk_div + 1))`
+- 计算结果：`PDM_CLK = 1 MHz`
 - `OSR = 64`
-- PCM 采样率：`500000 / 64 = 7812.5 Hz`
+- PCM 采样率：`1000000 / 64 = 15625 Hz`
 
 结论：
 
-- 当前不是严格 `8000 Hz`
-- 当前是约 `7.8125 kHz`
-- 这是在现有分频公式下接受的约 `8 kHz` 配置
+- 当前不是严格 `16000 Hz`
+- 当前是约 `15.625 kHz`
+- 这是在现有分频公式下接受的约 `16 kHz` 配置
 
 ## 4. 中断验证的真实对象
 

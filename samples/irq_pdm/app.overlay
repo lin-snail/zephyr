@@ -1,0 +1,10 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * UART baud rate override for irq_pdm.
+ * FPGA target: 460800 baud @ 12MHz peripheral clock.
+ */
+
+&uart0 {
+    current-speed = <460800>;
+};

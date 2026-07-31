@@ -1,0 +1,17 @@
+sample:
+  name: OpenTitan CEVA BTDM Classic Audio HFP AG
+tests:
+  sample.bluetooth.hci_ceva_btdm_classic_audio:
+    harness: bluetooth
+    platform_allow:
+      - opentitan_earlgrey
+    integration_platforms:
+      - opentitan_earlgrey
+    build_only: true
+    tags:
+      - bluetooth
+      - classic
+      - hfp
+      - sco
+      - ceva
+      - opentitan

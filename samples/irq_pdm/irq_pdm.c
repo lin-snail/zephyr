@@ -9,7 +9,7 @@
 //   * The two FIFOs are filled alternately ("cross / ping-pong sampling"):
 //     while one is drained by software the other is filled by hardware,
 //     with ACTIVE_FIFO toggling each time a FIFO reaches 96 words
-//     (192 samples, ~24.6ms @ 7.8125kHz).
+//     (192 samples, ~12.3ms @ 15.625kHz).
 //   * PCM is streamed over UART as mono signed 16-bit little-endian data.
 //
 // Register summary (word offsets from TOP_EARLGREY_PDM_BASE_ADDR):
@@ -48,8 +48,8 @@
 #define PLIC_SRC_PDM_PP_FIFO0_FULL         132u
 #define PLIC_SRC_PDM_PP_FIFO1_FULL         133u
 
-/* DATA0 target: 6 MHz / (2 * (5 + 1)) = 500 kHz PDM clock,
- * 500 kHz / OSR64 = 7.8125 kHz PCM.  A smaller CIC shift keeps
+/* DATA0 target: 12 MHz / (2 * (5 + 1)) = 1 MHz PDM clock,
+ * 1 MHz / OSR64 = 15.625 kHz PCM.  A smaller CIC shift keeps
  * the 16-bit PCM stream from collapsing into a few LSBs.
  */
 #define PDM_CLK_DIV                        5u
@@ -63,8 +63,8 @@
 #define PCM_GAIN_SHIFT                     6u
 
 /* UART line rate must exceed PCM payload rate:
- * 7812.5 samples/s * 2 bytes = 15625 bytes/s.
- * 230400-8N1 provides about 23040 bytes/s, so a small ring absorbs burstiness.
+ * 15625 samples/s * 2 bytes = 31250 bytes/s.
+ * 460800-8N1 provides about 46080 bytes/s, so a small ring absorbs burstiness.
  */
 #define UART_TX_RING_SIZE                  4096u
 #define UART_TX_RING_MASK                  (UART_TX_RING_SIZE - 1u)

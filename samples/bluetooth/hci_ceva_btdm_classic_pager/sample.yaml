@@ -1,0 +1,16 @@
+sample:
+  name: OpenTitan CEVA BTDM BR/EDR Pager (direct page initiator)
+tests:
+  sample.bluetooth.hci_ceva_btdm_classic_pager:
+    harness: bluetooth
+    platform_allow:
+      - opentitan_earlgrey
+    integration_platforms:
+      - opentitan_earlgrey
+    build_only: true
+    tags:
+      - bluetooth
+      - classic
+      - bredr
+      - ceva
+      - opentitan

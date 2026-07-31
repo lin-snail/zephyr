@@ -774,6 +774,10 @@ add_subdirectory(boards)
 add_subdirectory(subsys)
 add_subdirectory(drivers)
 
+if(NOT "hal_ceva_btdm" IN_LIST ZEPHYR_MODULE_NAMES)
+  add_subdirectory(modules/hal_ceva_btdm)
+endif()
+
 # Include zephyr modules generated CMake file.
 foreach(module_name ${ZEPHYR_MODULE_NAMES})
   # Note the second, binary_dir parameter requires the added

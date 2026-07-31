@@ -1,0 +1,12 @@
+tests:
+  bluetooth.hal_ceva_btdm.unit:
+    platform_allow:
+      - native_sim
+      - native_sim/native/64
+      - qemu_x86
+    integration_platforms:
+      - native_sim
+    tags:
+      - bluetooth
+      - ceva
+      - hal_ceva_btdm

@@ -1,0 +1,41 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/ {
+	chosen {
+		zephyr,bt-hci = &ceva_btdm0;
+	};
+};
+
+&ram0 {
+	reg = <0x10000000 0x80000>;
+};
+
+&ceva_btdm0 {
+	/*
+	 * from_mainv0.1 single-instance SoC maps ceva_btdm at 0x42800000 and
+	 * routes its 13 controller IRQs to PLIC IDs 197..209 (see generated
+	 * top_earlgrey.sv). The base dtsi still describes the legacy dual-
+	 * instance layout (0x40520000 / PLIC 183..195), so override reg and
+	 * interrupts here to match the actual hardware, otherwise the CEVA
+	 * scheduler interrupt is never delivered and the controller never
+	 * arms an advertising TX event.
+	 */
+	reg = <0x42800000 0x20000>;
+	interrupts = <197 1>, <198 1>, <199 1>,
+		     <200 1>, <201 1>, <202 1>, <203 1>,
+		     <204 1>, <205 1>, <206 1>,
+		     <207 1>, <208 1>, <209 1>;
+	status = "okay";
+	instance-id = <0>;
+	rf-clock-frequency = <32000000>;
+};
+
+/*
+ * from_mainv0.1 SoC grew the PLIC to NumSrc=210 (highest CEVA IRQ = 209).
+ * The base dtsi still declares riscv,ndev=209, so source 209 (dm_fifo) is
+ * treated as out of range and delivered as a spurious interrupt, crashing
+ * the scanning central. Match the hardware source count.
+ */
+&plic {
+	riscv,ndev = <210>;
+};

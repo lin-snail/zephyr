@@ -1,0 +1,31 @@
+/*
+ * Copyright (c) 2026 lowRISC contributors.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Devicetree overlay for the CEVA BTDM HCI bridge sample on
+ * OpenTitan top_earlgrey. Activates ceva_btdm0 and pins it as the
+ * `chosen { zephyr,bt-hci }` node so the porting layer knows which
+ * instance to wire IRQs / map MMIO for.
+ *
+ * NOTE: assumes a `opentitan_earlgrey.dts` exists in the Zephyr SoC
+ * tree and that it declares ceva_btdm0/1 nodes with the
+ * `lowrisc,ceva-btdm` compatible string. If your SoC tree uses a
+ * different label adjust the &ceva_btdm0 reference accordingly.
+ */
+
+/ {
+	chosen {
+		zephyr,bt-hci = &ceva_btdm0;
+	};
+};
+
+&ram0 {
+	/* Custom OpenTitan BTDM silicon bring-up target: 480 KiB main SRAM. */
+	reg = <0x10000000 0x78000>;
+};
+
+&ceva_btdm0 {
+	status = "okay";
+	instance-id = <0>;
+	rf-clock-frequency = <32000000>;
+};

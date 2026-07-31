@@ -35,11 +35,16 @@ endif()
 
 endif() # CONFIG_BUILD_ONLY_NO_BLOBS
 
+if(CONFIG_BT_CEVA_BTDM)
+  zephyr_include_directories(${ZEPHYR_BASE}/modules/hal_ceva_btdm/porting/include)
+endif()
+
 # zephyr-keep-sorted-start
 zephyr_library_sources_ifdef(CONFIG_BT_AMBIQ_HCI hci_ambiq.c apollox_blue.c)
 zephyr_library_sources_ifdef(CONFIG_BT_AMEBA hci_rtk_ameba.c)
 zephyr_library_sources_ifdef(CONFIG_BT_BEE hci_bee.c)
 zephyr_library_sources_ifdef(CONFIG_BT_BFLB hci_bflb.c)
+zephyr_library_sources_ifdef(CONFIG_BT_CEVA_BTDM hci_ceva_btdm.c)
 zephyr_library_sources_ifdef(CONFIG_BT_CYW208XX hci_infineon_cyw208xx.c)
 zephyr_library_sources_ifdef(CONFIG_BT_DA1453X hci_da1453x.c)
 zephyr_library_sources_ifdef(CONFIG_BT_DA1469X hci_da1469x.c)

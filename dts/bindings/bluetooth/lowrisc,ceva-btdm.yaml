@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: Apache-2.0
+description: |
+  lowRISC OpenTitan CEVA BTDM (Bluetooth 5.2) controller IP block.
+
+  Two instances are typically present in top_earlgrey: ceva_btdm0 and
+  ceva_btdm1. Each instance exposes a TL-UL slave port mapped into MMIO
+  space (with a separate window for the Exchange Memory), 13 PLIC
+  interrupts, and 1 fatal alert.
+
+compatible: "lowrisc,ceva-btdm"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+
+  reg-names:
+    description: |
+      Optional. When present, may name the register and Exchange Memory
+      windows individually (e.g. "regs" and "em"). When absent, the
+      single `reg` entry is treated as the combined window and the
+      porting layer carves the EM region out at a Kconfig-supplied
+      offset.
+
+  interrupts:
+    required: true
+
+  interrupt-names:
+    required: true
+    description: |
+      Logical names for the 13 PLIC lines exposed by ceva_btdm. Expected
+      ordering matches hw/top_earlgrey/data/autogen/top_earlgrey.gen.hjson:
+        bt_error, ble_error, ble_hop,
+        dm_sw, dm_hslot, dm_slp, dm_crypt,
+        dm_timestamp_tgt1, dm_timestamp_tgt2, dm_timestamp_tgt3,
+        dm_finetgt, dm_error, dm_fifo
+
+  instance-id:
+    type: int
+    required: true
+    enum:
+      - 0
+      - 1
+    description: ceva_btdm0 or ceva_btdm1.
+
+  rf-clock-frequency:
+    type: int
+    description: External RF clock in Hz (typically 32 MHz).
+
+  ot-clkmgr:
+    type: phandle
+    description: OpenTitan clock manager phandle (for ungating).
+
+  ot-rstmgr:
+    type: phandle
+    description: OpenTitan reset manager phandle (for de-asserting).

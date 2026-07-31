@@ -1,0 +1,16 @@
+sample:
+  name: OpenTitan CEVA BTDM BLE Audio plus BLE data channel
+tests:
+  sample.bluetooth.hci_ceva_btdm_ble_audio_data:
+    harness: bluetooth
+    platform_allow:
+      - opentitan_earlgrey
+    integration_platforms:
+      - opentitan_earlgrey
+    build_only: true
+    tags:
+      - bluetooth
+      - bluetooth-audio
+      - gatt
+      - ceva
+      - opentitan

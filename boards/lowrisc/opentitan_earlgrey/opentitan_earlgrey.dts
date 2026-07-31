@@ -22,8 +22,8 @@
 
 &uart0 {
 	status = "okay";
-	clock-frequency = <125000>;
-	current-speed = <7200>;
+	clock-frequency = <12000000>;  /* FPGA: 12MHz peripheral clock (io_div4_clk). Verilator uses 125000. */
+	current-speed = <460800>;  /* FPGA: faster logging/audio capture baud. Verilator uses 7200. */
 };
 
 &mtimer {

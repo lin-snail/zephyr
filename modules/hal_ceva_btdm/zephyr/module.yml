@@ -1,0 +1,6 @@
+name: hal_ceva_btdm
+build:
+  cmake: .
+  kconfig: Kconfig
+  settings:
+    dts_root: ../..

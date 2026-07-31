@@ -15,6 +15,15 @@ config 2ND_LVL_ISR_TBL_OFFSET
 config 2ND_LVL_INTR_00_OFFSET
 	default 11
 
+# The from_mainv0.1 single-instance ceva_btdm SoC routes its highest
+# controller IRQ to PLIC source 209 (NumSrc=210). The PLIC driver derives
+# nr_irqs = MIN(riscv,ndev, MAX_IRQ_PER_AGGREGATOR) and treats any source
+# with local_irq >= nr_irqs as spurious (intc_plic.c). With the legacy value
+# of 209, source 209 (ceva dm_fifo) was rejected as spurious and crashed the
+# firmware right after advertising/scanning armed the radio. Cover source 209.
+config MAX_IRQ_PER_AGGREGATOR
+	default 210
+
 config NUM_IRQS
 	default 256
 

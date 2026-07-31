@@ -43,7 +43,7 @@
 
 		ram0: memory@10000000 {
 			device_type = "memory";
-			reg = <0x10000000 0x10000>;
+			reg = <0x10000000 0x20000>;
 		};
 
 		mtimer: timer@40100110 {
@@ -77,12 +77,20 @@
 			interrupts-extended = <&hlic 11>;
 			reg = <0x48000000 0x04000000>;
 			riscv,max-priority = <7>;
-			riscv,ndev = <182>;
+			riscv,ndev = <209>;
 			status = "okay";
 		};
 
 		uart0: serial@40000000 {
 			reg = <0x40000000 0x1000>;
+			compatible = "lowrisc,opentitan-uart";
+			interrupt-parent = <&plic>;
+			interrupts = <1 1>;
+			status = "disabled";
+		};
+
+		uart1: serial@40010000 {
+			reg = <0x40010000 0x1000>;
 			compatible = "lowrisc,opentitan-uart";
 			status = "disabled";
 		};
@@ -103,6 +111,42 @@
 			clock-frequency = <48000000>;
 			#address-cells = <1>;
 			#size-cells = <0>;
+		};
+
+		ceva_btdm0: bluetooth@40520000 {
+			compatible = "lowrisc,ceva-btdm";
+			reg = <0x40520000 0x20000>;
+			reg-names = "regs";
+			interrupt-parent = <&plic>;
+			interrupts = <183 1>, <184 1>, <185 1>,
+				     <186 1>, <187 1>, <188 1>, <189 1>,
+				     <190 1>, <191 1>, <192 1>,
+				     <193 1>, <194 1>, <195 1>;
+			interrupt-names = "bt_error", "ble_error", "ble_hop",
+					  "dm_sw", "dm_hslot", "dm_slp", "dm_crypt",
+					  "dm_timestamp_tgt1", "dm_timestamp_tgt2",
+					  "dm_timestamp_tgt3", "dm_finetgt",
+					  "dm_error", "dm_fifo";
+			instance-id = <0>;
+			status = "disabled";
+		};
+
+		ceva_btdm1: bluetooth@40540000 {
+			compatible = "lowrisc,ceva-btdm";
+			reg = <0x40540000 0x20000>;
+			reg-names = "regs";
+			interrupt-parent = <&plic>;
+			interrupts = <196 1>, <197 1>, <198 1>,
+				     <199 1>, <200 1>, <201 1>, <202 1>,
+				     <203 1>, <204 1>, <205 1>,
+				     <206 1>, <207 1>, <208 1>;
+			interrupt-names = "bt_error", "ble_error", "ble_hop",
+					  "dm_sw", "dm_hslot", "dm_slp", "dm_crypt",
+					  "dm_timestamp_tgt1", "dm_timestamp_tgt2",
+					  "dm_timestamp_tgt3", "dm_finetgt",
+					  "dm_error", "dm_fifo";
+			instance-id = <1>;
+			status = "disabled";
 		};
 	};
 };

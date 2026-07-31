@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
+mainmenu "Bluetooth: OpenTitan CEVA BTDM Classic Audio"
+
+source "${ZEPHYR_BASE}/samples/bluetooth/classic/handsfree_ag/Kconfig"

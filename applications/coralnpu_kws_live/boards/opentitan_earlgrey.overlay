@@ -1,0 +1,4 @@
+/*
+ * Coral NPU live KWS overlay.
+ * NPU base: 0x42000000, 8 MiB.
+ */

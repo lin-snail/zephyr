@@ -1,0 +1,13 @@
+sample:
+  name: CEVA BTDM HCI bridge sample
+tests:
+  sample.bluetooth.hci_ceva_btdm:
+    harness: bluetooth
+    platform_allow:
+      - opentitan_earlgrey
+    integration_platforms:
+      - opentitan_earlgrey
+    tags:
+      - bluetooth
+      - ceva
+      - opentitan

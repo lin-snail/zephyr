@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config BT_CEVA_BTDM
+	bool "CEVA RivieraWaves BT5.2 controller (OpenTitan ceva_btdm IP)"
+	default y
+	depends on DT_HAS_LOWRISC_CEVA_BTDM_ENABLED
+	select BT_CTLR_CEVA_BTDM
+	select BT_HAS_HCI_VS
+	help
+	  Use the in-process CEVA RivieraWaves BT5.2 controller bound to
+	  the OpenTitan ceva_btdm IP block as the Bluetooth controller for
+	  the Zephyr Bluetooth Host. The driver bridges Zephyr's HCI
+	  net_buf API to CEVA's HCI transport (h4tl) through a virtual
+	  EIF -- no physical UART is involved.
+
+if BT_CEVA_BTDM
+
+config BT_CEVA_BTDM_RX_STACK_SIZE
+	int "Driver RX (c2h dispatch) stack size"
+	default 1024
+
+config BT_CEVA_BTDM_RX_PRIO
+	int "Driver RX thread priority (cooperative)"
+	default -1
+	range -16 -1
+
+config BT_CEVA_BTDM_BRINGUP_LOOPBACK
+	bool "Phase-8 step 2: synthesise HCI_Reset CommandComplete locally"
+	help
+	  When set, the driver intercepts HCI_Reset (OGF=0x03 OCF=0x0003)
+	  and answers it with a synthesised Command Complete event WITHOUT
+	  pushing the command into the CEVA controller. This lets bt_enable()
+	  succeed during board bring-up before the CEVA stack is fully
+	  linked/initialised. Disable once real HCI_Reset traffic completes
+	  through the controller.
+
+endif # BT_CEVA_BTDM
